@@ -127,8 +127,10 @@ if slab:
     m.SourceLocation = sel(names["symmetry"][:1])
     m.TargetLocation = sel(names["symmetry"][1:])
     m.SweepNumberDivisions = 1
-    m.SweepSizeBehavior = 1
-    m.FreeFaceMeshType = {"quad_dominant": 1, "triangles": 0, "all_quad": 2}.get(a["method"], 1)
+    try:
+        m.FreeFaceMeshType = {"quad_dominant": 1, "triangles": 0, "all_quad": 2}.get(a["method"], 1)
+    except Exception:
+        pass
 else:
     m.Method = {"quad_dominant": MethodType.Automatic, "triangles": MethodType.AllTriAllTet,
                 "multizone": MethodType.QuadTri}[a["method"]]
