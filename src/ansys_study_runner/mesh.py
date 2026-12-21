@@ -177,6 +177,12 @@ class WorkbenchMesher:
         self._call("mcp_create_system", "create system", template="Fluid Flow", solver=None,
                    display_name="airfoil", share_from=None, share_components=None)
         path = self.project_dir / ("study_%s.wbpj" % mode)
+        # A Workbench that was stopped without saving leaves <name>_files/.lock behind. The runner's
+        # project folder is its own, so a lock found here before saving is always stale.
+        stale = self.project_dir / ("study_%s_files" % mode) / ".lock"
+        if stale.exists():
+            log.info("removing stale Workbench lock %s", stale)
+            stale.unlink(missing_ok=True)
         self._call("mcp_save_project", "save project", path=str(path), overwrite=True)
         self._ready, self._mode = True, mode
 
