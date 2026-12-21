@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -281,10 +282,13 @@ def run_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float = 3600,
     trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
     if trn and result.get("ok"):
         text = trn[-1].read_text(errors="replace")
-        for bad in ("floating point exception", "non-positive volume", "Divergence detected"):
-            if bad in text:
+        # Fluent echoes the journal into the transcript, so match Fluent's own message formats only.
+        for pat in (r"Error at Node \d+: floating point exception", r"WARNING: \d+ cells with non-positive volume",
+                    r"Divergence detected in AMG solver"):
+            hit = re.search(pat, text)
+            if hit:
                 result["ok"] = False
-                result["error"] = "Fluent reported '%s' (see %s)" % (bad, trn[-1].name)
+                result["error"] = "Fluent reported '%s' (see %s)" % (hit.group(0), trn[-1].name)
                 break
     if not result.get("ok"):
         trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
