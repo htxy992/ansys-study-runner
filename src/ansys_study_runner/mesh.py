@@ -11,6 +11,8 @@ import json
 import logging
 import shutil
 import time
+
+from .msh import extrude, read_msh
 from pathlib import Path
 from typing import Any
 
@@ -46,55 +48,26 @@ def q(v):
 
 # Geometry API lengths are in CAD units (mm for our STEP); scale the expected metres to match.
 exp = a["edges"]
-slab = a.get("span") is not None
 geo_edges = list(gb.Edges)
-far_exp = max(e["length"] for e in exp)
-if slab:
-    span = a["span"]
-    zmax = max(e.Centroid[2] for e in geo_edges)
-    scale = zmax / span if span else 1.0
-else:
-    far_geo = max(e.Length for e in geo_edges)
-    scale = far_geo / far_exp
+scale = max(e.Length for e in geo_edges) / max(e["length"] for e in exp)
 
-def nearest(items, centroid_xy, z=None):
+def nearest(items, centroid_xy):
     best, bd = None, 1e300
     for it in items:
         c = it.Centroid
         d = (c[0] / scale - centroid_xy[0]) ** 2 + (c[1] / scale - centroid_xy[1]) ** 2
-        if z is not None:
-            d += (c[2] / scale - z) ** 2
         if d < bd:
             best, bd = it, d
     return best
 
-names = {}
-if not slab:
-    for e in exp:
-        names[e["name"]] = [nearest(geo_edges, e["centroid"]).Id]
-    face_ids = [f.Id for f in gb.Faces]
-    src_edges = names
-else:
-    faces = list(gb.Faces)
-    zs = [f.Centroid[2] for f in faces]
-    bottom = min(faces, key=lambda f: f.Centroid[2])
-    top = max(faces, key=lambda f: f.Centroid[2])
-    side = [f for f in faces if f.Id not in (bottom.Id, top.Id)]
-    for e in exp:
-        names[e["name"]] = [nearest(side, e["centroid"], span / 2.0).Id]
-    names["symmetry"] = [bottom.Id, top.Id]
-    face_ids = [bottom.Id]
-    # edges of the source (bottom) face, matched to the 2D edges
-    bot_edges = [ed for ed in geo_edges if abs(ed.Centroid[2]) < 1e-9 * scale + 1e-12]
-    src_edges = {}
-    for e in exp:
-        src_edges[e["name"]] = [nearest(bot_edges, e["centroid"], 0.0).Id]
+src_edges = {}
+for e in exp:
+    src_edges[e["name"]] = [nearest(geo_edges, e["centroid"]).Id]
+face_ids = [f.Id for f in gb.Faces]
 
-airfoil = [n for n in ("upper", "lower", "te") if n in names]
-groups = {"inlet": names["inlet"], "outlet": names["outlet"],
-          "airfoil": sum([names[n] for n in airfoil], [])}
-if slab:
-    groups["symmetry"] = names["symmetry"]
+airfoil = [n for n in ("upper", "lower", "te") if n in src_edges]
+groups = {"inlet": src_edges["inlet"], "outlet": src_edges["outlet"],
+          "airfoil": sum([src_edges[n] for n in airfoil], [])}
 for name in groups:
     ns = model.AddNamedSelection()
     ns.Location = sel(groups[name])
@@ -121,19 +94,8 @@ for _name in ("CurvatureMinimumSize", "MinimumSize"):
 
 m = mesh.AddAutomaticMethod()
 m.Location = sel([gb.Id])
-if slab:
-    m.Method = MethodType.Sweep
-    m.SourceTargetSelection = 2  # manual source and target
-    m.SourceLocation = sel(names["symmetry"][:1])
-    m.TargetLocation = sel(names["symmetry"][1:])
-    m.SweepNumberDivisions = 1
-    try:
-        m.FreeFaceMeshType = {"quad_dominant": 1, "triangles": 0, "all_quad": 2}.get(a["method"], 1)
-    except Exception:
-        pass
-else:
-    m.Method = {"quad_dominant": MethodType.Automatic, "triangles": MethodType.AllTriAllTet,
-                "multizone": MethodType.QuadTri}[a["method"]]
+m.Method = {"quad_dominant": MethodType.Automatic, "triangles": MethodType.AllTriAllTet,
+            "multizone": MethodType.QuadTri}[a["method"]]
 
 surf = src_edges["upper"] + src_edges["lower"]
 s = mesh.AddSizing()
@@ -219,12 +181,12 @@ class WorkbenchMesher:
         self._ready, self._mode = True, mode
 
     def mesh(self, step_path: Path, info: dict, params: dict, out_msh: Path, mode: str = "2d") -> dict:
-        self.setup(mode)
-        props = {"GeometryImportAnalysisType": "AnalysisType_2D" if mode == "2d" else "AnalysisType_3D"}
+        """Mesh the 2D STEP; for mode "slab" also write the one-cell 3D extrusion (params["span"], metres)."""
+        self.setup("2d")
+        props = {"GeometryImportAnalysisType": "AnalysisType_2D"}
         self._call("mcp_import_geometry", "import geometry", system=SYSTEM, path=str(step_path), properties=props)
         args = dict(params)
         args["edges"] = info["edges"]
-        args["span"] = info.get("span")
         t0 = time.time()
         stats = self.manager.run_mech(MESH_SCRIPT, args, system=SYSTEM, component="Mesh", label="mesh")
         if isinstance(stats, dict):
@@ -247,6 +209,11 @@ class WorkbenchMesher:
             raise RuntimeError("Workbench did not write the Fluent mesh (%s)" % where.get("path"))
         out_msh.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(where["path"], out_msh)
+        if mode == "slab":
+            # one-cell-thick 3D copy of the 2D mesh for 3D-only solvers (Fluent GPU solver)
+            flat = out_msh.with_name(out_msh.stem + "_2d.msh")
+            out_msh.replace(flat)
+            stats["extrusion"] = extrude(read_msh(flat), float(params["span"]), out_msh)
         stats["wb_mesh_s"] = round(time.time() - t0, 1)
         return stats
 

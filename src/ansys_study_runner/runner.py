@@ -161,13 +161,16 @@ class Worker:
         flow = st.flow
         # geometry
         dom = build_domain(domain_for(params))
-        span = float(params["span"]) if mode == "slab" else None
-        info = dom.write(rdir / "domain.step", rdir / "domain.json", span=span)
+        info = dom.write(rdir / "domain.step", rdir / "domain.json")
+        if mode == "slab":
+            info["span"] = float(params["span"]) * flow.chord
         # mesh
         if self.mesher is None:
             from .mesh import WorkbenchMesher
             self.mesher = WorkbenchMesher(self.workdir / "workbench")
         margs = mesh_args(params, flow)
+        if mode == "slab":
+            margs["span"] = info["span"]
         t = time.time()
         stats = self.mesher.mesh(rdir / "domain.step", info, margs, rdir / "mesh.msh", mode=mode)
         mesh_s = time.time() - t
