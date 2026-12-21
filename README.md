@@ -1,1 +1,125 @@
 # ansys-study-runner
+
+Unattended mesh and geometry studies for 2D airfoils with Ansys Workbench (Ansys Meshing) and Fluent. Runs for days on its own, from any number of PCs at once, with every result in a Supabase database you (and Claude) can query from anywhere.
+
+Built on [ansys-workbench-mcp](https://github.com/htxy992/ansys-workbench-mcp), which drives Workbench without gRPC, so it runs on Ansys Student.
+
+## What a run does
+
+1. **Geometry**: NACA 4-digit section written as STEP: trailing edge, point count, point spacing and far-field radius are study parameters.
+2. **Mesh**: Ansys Meshing in Workbench: named boundaries, inflation from a target y+, edge sizing with bias, global size and growth, mesh method. Quality (skewness, orthogonal quality, aspect ratio) is recorded.
+3. **Solve**: Fluent as its own batch process, driven by a Python journal (Fluent settings API): SST k-ω or Spalart-Allmaras, Cl/Cd/Cm at fixed angle or as a polar, y+ on the wall, convergence on Cl/Cd.
+4. **Report**: the result goes to Supabase immediately (and to a local outbox if the connection is down).
+
+The trailing edge matters because the NACA 4-digit formula leaves it open (0.252 % chord for 12 % thickness) and doesn't say how to close it:
+
+| `te_mode` | |
+|---|---|
+| `sharp` | thickness coefficient −0.1036, closes at x = 1 |
+| `blunt` | original −0.1015, open TE closed by a straight edge |
+| `truncated` | cut at `te_cut` (e.g. 0.98), closed by a straight edge |
+| `round` | open TE closed by a semicircle |
+
+The surface is one cubic B-spline through `n_points` per side (`cosine`, `half_cosine` or `uniform` spacing), split exactly at the leading edge.
+
+## Study workflow
+
+| Phase | Command | Purpose |
+|---|---|---|
+| Refinement | queued by `init` | 4 systematically refined meshes (ratio √2) for a Richardson/GCI reference |
+| DOE | queued by `init` | Latin hypercube over all `[space]` parameters |
+| Reference | `ansys-study reference NAME` | extrapolated Cl, Cd and GCI from the refinement runs |
+| Optimise | `ansys-study enqueue NAME --optimise 20` | Optuna (TPE) batch: closest to the reference with the fewest cells |
+| Polar | `ansys-study enqueue NAME --polar 5` | full polar for the 5 best designs |
+
+Brute force over every combination doesn't work: 14 parameters with only 3 values each is 4.8 million runs, while 5 days at ~3 min per run is about 2,400. The DOE + surrogate approach gets to the optimum in a few hundred.
+
+## Setup (Windows, Ansys Student or commercial 2026 R1)
+
+```powershell
+git clone https://github.com/htxy992/ansys-workbench-mcp
+git clone https://github.com/htxy992/ansys-study-runner
+cd ansys-study-runner
+py -m venv .venv
+.venv\Scripts\pip install -e . -e ..\ansys-workbench-mcp -e ".[optimize]"
+copy .env.example .env        # then paste the Supabase secret key
+.venv\Scripts\ansys-study check
+```
+
+Supabase: create a project, run `supabase/schema.sql` in the SQL editor, then copy the project URL and a **secret** key (Project Settings → API Keys) into `.env`. Row level security is on with no policies, so only the secret key can read or write.
+
+## Running
+
+```powershell
+.venv\Scripts\ansys-study try studies\naca2412_mesh.toml --set te_mode=round n_points=80   # one design, no database
+.venv\Scripts\ansys-study init studies\naca2412_mesh.toml      # study + queue in Supabase
+.venv\Scripts\ansys-study run naca2412-mesh-v1                 # work through the queue; start on as many PCs as you like
+.venv\Scripts\ansys-study status naca2412-mesh-v1
+```
+
+`run` claims one run at a time, sends a heartbeat every minute and requeues runs whose worker disappeared (up to 3 attempts). Stop it with Ctrl+C; start it again any time.
+
+For 5 unattended days: turn off sleep, and pause Windows Update for the period.
+
+## GPU (CUDA, e.g. RTX 3060 Mobile)
+
+The Fluent GPU solver runs on NVIDIA GPUs via CUDA, but it is 3D only. `mode = "slab"` therefore extrudes the 2D domain by one cell (`span`, default 0.05 chord) with symmetry on both sides, which gives the same 2D flow. See `studies/naca2412_mesh_gpu.toml`.
+
+```powershell
+ansys-study check                                  # shows the GPU, VRAM, driver and CUDA version
+ansys-study run naca2412-mesh-gpu-v1 --device gpu  # this worker only takes GPU runs
+```
+
+Notes:
+- The GPU solver needs a license that includes it; check with `ansys-study try studies\naca2412_mesh_gpu.toml --device gpu` before a long study.
+- Ansys Student runs on Windows 10/11 only, so a Linux laptop needs Windows (dual boot) or a university Linux license.
+- 6 GB VRAM is plenty for the Student limit of 1M cells.
+- CPU and GPU workers can share one study: a run's `device` column is `any`, `cpu` or `gpu`.
+
+## Study file
+
+See `studies/naca2412_mesh.toml`. `[space]` lists the varied parameters (`{kind = "int"|"float"|"log", low, high}` or a list of choices), `[fixed]` pins others, everything else uses the defaults in `config.py`.
+
+| Parameter | Meaning |
+|---|---|
+| `te_mode`, `te_cut` | trailing-edge closure, cut position for `truncated` |
+| `n_points`, `spacing` | points per side defining the spline, and their distribution |
+| `farfield_radius` | domain radius in chords |
+| `method` | `quad_dominant`, `triangles`, `multizone` |
+| `yplus_target` | first-layer height from a flat-plate estimate at the given Re |
+| `inflation_layers`, `inflation_growth` | prism layers on the airfoil |
+| `surface_divisions`, `surface_bias` | divisions per side, clustered at LE and TE |
+| `te_divisions` | divisions across a blunt/round TE |
+| `farfield_size`, `growth_rate` | global element size (chords) and growth |
+
+## Data
+
+Tables `studies`, `runs` (one row per design: parameters, cells, quality, y+, Cl/Cd/Cm, convergence, timings, errors), `polar_points`, `workers`, and the view `study_progress`. Every run's files stay in `~/AnsysStudy/<study>/runs/<idx>/` (STEP, mesh, Fluent journal and transcript).
+
+Example query:
+
+```sql
+select r.params->>'te_mode' as te, count(*), avg(cd) as cd, avg(cells) as cells
+from runs r join studies s on s.id = r.study_id
+where s.name = 'naca2412-mesh-v1' and status = 'done' and converged
+group by 1 order by 3;
+```
+
+## Notes
+
+- Ansys Student runs one application at a time: the runner closes Meshing before Fluent starts.
+- Convergence: Cl and Cd change less than `tolerance` (relative) over two chunks of iterations. If they keep swinging (shedding at a blunt TE), the mean of the last samples is reported and the run counts as converged when the swing is below `loose_tolerance`; the swing is stored in `runs.info`.
+- Cells above `cell_limit` are skipped without solving.
+
+## Tests
+
+```powershell
+.venv\Scripts\pip install -e ".[dev]"
+.venv\Scripts\pytest
+```
+
+Geometry tests check every STEP file with OpenCascade (valid face/solid, exact area/volume); no Ansys needed.
+
+## License
+
+MIT
