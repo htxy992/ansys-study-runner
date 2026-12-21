@@ -59,7 +59,9 @@ Supabase: create a project, run `supabase/schema.sql` in the SQL editor, then co
 
 `run` claims one run at a time, sends a heartbeat every minute and requeues runs whose worker disappeared (up to 3 attempts). Stop it with Ctrl+C; start it again any time.
 
-For 5 unattended days: turn off sleep, and pause Windows Update for the period.
+For 5 unattended days: turn off sleep, and pause Windows Update for the period. `vm/setup-worker.ps1` does both and registers the worker as a task that starts at logon and restarts itself.
+
+**Linux machine?** Run the worker in a Windows VM: see [vm/README.md](vm/README.md).
 
 ## GPU (CUDA, e.g. RTX 3060 Mobile)
 
