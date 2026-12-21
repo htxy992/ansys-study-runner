@@ -353,7 +353,7 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
         "max_skewness": (stats.get("skewness") or {}).get("max"),
         "avg_skewness": (stats.get("skewness") or {}).get("avg"),
         "first_layer_height": p["h1"],
-        "info": {"sm": {"wall_faces": nwall, "te_tip_x": dom.te_tip_x, "readback": stats.get("readback"),
+        "info": {"sm": {"wall_faces": nwall, "te_tip_x": dom.te_tip_x, "readback": stats.get("readback"), "controls": stats.get("controls"),
                         "set_log": stats.get("set_log"), "mesh_messages": stats.get("messages"),
                         "aspect_ratio": stats.get("aspect_ratio"), "orthogonal": stats.get("orthogonal")}},
     }

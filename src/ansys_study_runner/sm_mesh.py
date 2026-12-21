@@ -122,13 +122,16 @@ m = mesh.AddAutomaticMethod()
 m.Location = sel([gb.Id])
 qd = enum_value(MethodType, ("QuadDominant", "QuadrilateralDominant", "Automatic"))
 setp(m, ("Method",), qd, "method")
-ffm = None
+# the enum's name differs between releases: take it from the property itself
 try:
-    ffm = enum_value(FreeFaceMeshType, ("AllQuad", "AllQuadrilateral", "Quadrilateral"))
+    import System
+    et = m.FreeFaceMeshType.GetType()
+    names = list(System.Enum.GetNames(et))
+    log.append("FreeFaceMeshType values: %s" % ", ".join(names))
+    pick = [n for n in names if "quad" in n.lower() and "tri" not in n.lower()]
+    setp(m, ("FreeFaceMeshType",), System.Enum.Parse(et, pick[0]), "free face mesh type")
 except Exception as e:
-    log.append("FreeFaceMeshType enum: %s" % str(e)[:80])
-if ffm is not None:
-    setp(m, ("FreeFaceMeshType",), ffm, "free face mesh type")
+    log.append("free face mesh type FAILED: %s" % str(e)[:120])
 
 # the single face sizing (P4 in the brief)
 s = mesh.AddSizing()
@@ -167,7 +170,20 @@ inf.GrowthRate = float(a["inflation_growth"])
 
 t0 = time.time()
 mesh.GenerateMesh()
-out = {"mesh_s": round(time.time() - t0, 2), "nodes": int(mesh.Nodes), "elements": int(mesh.Elements),
+def sval(obj, name):
+    try:
+        return str(getattr(obj, name))
+    except Exception as e:
+        return "n/a (%s)" % str(e)[:60]
+explicit = {"method": sval(m, "Method"), "free_face_mesh_type": sval(m, "FreeFaceMeshType"),
+            "face_type": sval(s, "Type"), "face_element_size": sval(s, "ElementSize"),
+            "face_capture_curvature": sval(s, "CaptureCurvature"), "face_normal_angle": sval(s, "CurvatureNormalAngle"),
+            "face_local_min_size": sval(s, "LocalMinimumSize"), "face_growth": sval(s, "GrowthRate"),
+            "face_capture_proximity": sval(s, "CaptureProximity"), "global_adaptive": sval(mesh, "UseAdaptiveSizing"),
+            "global_normal_angle": sval(mesh, "CurvatureNormalAngle"), "inflation_h1": sval(inf, "FirstLayerHeight"),
+            "inflation_layers": sval(inf, "MaximumLayers"), "inflation_growth": sval(inf, "GrowthRate"),
+            "sizing_controls": len([o for o in mesh.Children if o.DataModelObjectCategory == DataModelObjectCategory.Sizing])}
+out = {"mesh_s": round(time.time() - t0, 2), "controls": explicit, "nodes": int(mesh.Nodes), "elements": int(mesh.Elements),
        "scale": scale, "set_log": log,
        "readback": {"global": readback(mesh), "method": readback(m), "face_sizing": readback(s), "inflation": readback(inf)}}
 if mesh.Elements:
