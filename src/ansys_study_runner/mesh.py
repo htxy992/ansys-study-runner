@@ -233,7 +233,15 @@ class WorkbenchMesher:
             raise RuntimeError("Meshing produced no elements: %s" % json.dumps(stats.get("messages", []))[:800])
         # Ansys Student: one application at a time, so close Meshing before Fluent starts.
         self._call("mcp_mech_exit", "close meshing", system=SYSTEM, component="Mesh")
-        self._call("mcp_update", "update mesh", system=SYSTEM, component="Mesh", refresh_only=False)
+        try:
+            self._call("mcp_update", "update mesh", system=SYSTEM, component="Mesh", refresh_only=False)
+        except Exception as e:
+            try:
+                msgs = self._wb("_mcp_result = mcp_messages(15)", {}, "messages")
+            except Exception:
+                msgs = None
+            raise RuntimeError("Mesh cell update failed: %s | Workbench messages: %s | meshing: %s"
+                               % (e, json.dumps(msgs, default=str)[:1500], json.dumps(stats.get("messages"))[:800]))
         where = self._wb(MSH_PATH_CODE, {"system": SYSTEM}, "mesh path")
         if not where.get("exists"):
             raise RuntimeError("Workbench did not write the Fluent mesh (%s)" % where.get("path"))
