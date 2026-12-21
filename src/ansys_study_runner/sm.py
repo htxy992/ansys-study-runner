@@ -132,6 +132,9 @@ def candidate_mesh(cfg: SMConfig, c: dict) -> dict:
     c = {**SM_DEFAULTS, **c}
     h1 = float(c["h1"]) if c.get("h1") else h1_from_yplus(cfg, float(c["yplus_design"]))
     n = int(c["layers"]) if c.get("layers") else layers_for_stack(h1, float(c["inflation_growth"]), float(c["stack"]))
+    if not c.get("layers") and stack_height(h1, float(c["inflation_growth"]), n) < 0.98 * float(c["stack"]):
+        raise ValueError("inflation cannot reach the %.1f mm stack within %d layers (h1 %.1f um, rate %.3f)"
+                         % (1e3 * float(c["stack"]), n, 1e6 * h1, float(c["inflation_growth"])))
     te_ext = 1.0 if c["te_closure"] == "arc" else float(c["te_ext"])
     return {"normal_angle_deg": float(c["normal_angle_deg"]), "local_min_size": float(c["local_min_size"]),
             "face_growth": float(c["face_growth"]), "te_closure": c["te_closure"], "te_ext": te_ext,
@@ -324,7 +327,9 @@ def mesh_args(cfg: SMConfig, p: dict, info: dict) -> dict:
     te_len = next(e["length"] for e in info["edges"] if e["name"] == "te")
     a = {"face_size": float(p["face_size"]), "normal_angle_deg": float(p["normal_angle_deg"]),
          "local_min_size": float(p["local_min_size"]), "face_growth": float(p["face_growth"]),
-         "global_size": cfg.global_size, "defeature": min(cfg.defeature, te_len / 8.0),
+         "global_size": cfg.global_size,
+         # Ansys requires defeature <= min size; V9: 0.5 mm with 1 mm min size
+         "defeature": min(cfg.defeature, 0.5 * float(p["local_min_size"]), te_len / 8.0),
          "h1": float(p["h1"]), "layers": int(p["layers"]), "inflation_growth": float(p["inflation_growth"]),
          "groups": info["groups"]}
     for k in ("ref_wall_divisions", "ref_wall_bias", "ref_te_divisions"):

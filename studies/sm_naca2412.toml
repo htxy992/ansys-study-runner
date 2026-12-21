@@ -58,4 +58,4 @@ face_growth = { kind = "float", low = 1.05, high = 1.2 }        # Face Sizing gr
 te_closure = ["arc", "ellipse", "bezier"]
 te_ext = [1.0, 2.0, 4.0]                                        # ellipse/bezier length in half gaps
 yplus_design = { kind = "float", low = 1.0, high = 3.0 }        # h1 = 2 y+ nu / u_tau(19.2 Pa)
-inflation_growth = { kind = "float", low = 1.08, high = 1.2 }
+inflation_growth = { kind = "float", low = 1.12, high = 1.25 }  # 1.12 is the lowest rate that still reaches the 36 mm stack within 60 layers at y+ 1

@@ -90,6 +90,48 @@ Notes:
 - CPU and GPU workers can share one study: a run's `device` column is `any`, `cpu` or `gpu`.
 - `ansys-study geometry out.step --span 0.05` also writes the extruded domain as a solid STEP for other tools.
 
+## SM mode: brief-conform mesh search (Systems Modelling NACA 2412 project)
+
+`studies/sm_naca2412.toml` (study `kind = "sm"`) searches for the fixed mesh settings of the UPC
+Systems Modelling LAB project without leaving the project brief. Everything the brief prescribes is
+built in and never varied:
+
+- geometry: the 35 points of the UIUC `naca2412.dat`, kept exactly, one natural cubic spline with
+  chord-length parameter split at the leading edge (as project V9);
+- C-domain: arc R = 12.5 m about the trailing edge, outlet 12.5 m downstream;
+- air 1.225 kg/m3, 1.79e-5 Pa s, 43.84 m/s, TI 1 %, VR 10, outlet 0 Pa, SST k-omega, and the V9
+  solver setup (read back from the V9 DP0 case: coupled + pseudo-transient, least squares,
+  second order, production limiter);
+- Quadrilateral Dominant with All Quad, ONE Face Sizing on the fluid face with Capture Curvature,
+  Inflation on the airfoil edges, no other sizing control; every control is read back from the
+  Mechanical API and stored with the run;
+- the M2 family at 6 deg: only the Face Sizing Element Size P4 varies (0.5 ... 0.05 m), and the
+  team's declared rule (CL 0.5 %, CD 1 %, Cp per surface, suction peak 2 %, three consecutive
+  converged meshes, coarsest selected) picks the mesh;
+- convergence: all monitors (cl, cd, net mass flow, outlet u, v, k, omega) stable over the final
+  500 iterations, with an iterative range of at most 1/5 of the declared between-mesh tolerance.
+
+Searched (the settings the brief leaves to the team, chosen once and then fixed): Curvature Normal
+Angle, Local Min Size, sizing growth rate, trailing-edge closure (semicircle as V9, half ellipse,
+G1 Bezier) and the Inflation design (design y+ at the V9 pilot wall shear, growth rate).
+
+A candidate is one such set; its whole P4 family is solved. Each geometry also gets two reference
+meshes with fine biased wall divisions (not part of any family). The score of a candidate is
+`|CD error %| + 0.5 |CL error %|` of its selected mesh against that reference, plus penalties for
+non-monotonic drag along the family, wall outside the y+ band 1..5 and cell count. Agreement with
+the wind tunnel or XFOIL is deliberately not in the score.
+
+```
+ansys-study try studies/sm_naca2412.toml --set face_size=0.5           # V9 baseline, one mesh
+ansys-study try studies/sm_naca2412.toml --set reference=1             # reference mesh of the V9 geometry
+ansys-study init studies/sm_naca2412.toml                              # V9 baseline + 10 LHS candidates
+ansys-study run sm-naca2412-search                                     # workers; idle ones queue Optuna candidates
+ansys-study status sm-naca2412-search                                  # ranking (also: view public.sm_ranking)
+```
+
+The runner finds settings; it does not produce the deliverable. A chosen candidate still has to be
+built and solved as Workbench Design Points in the team's own project, as Milestone 2 requires.
+
 ## Study file
 
 See `studies/naca2412_mesh.toml`. `[space]` lists the varied parameters (`{kind = "int"|"float"|"log", low, high}` or a list of choices), `[fixed]` pins others, everything else uses the defaults in `config.py`.

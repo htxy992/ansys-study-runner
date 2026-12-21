@@ -171,3 +171,12 @@ def test_sm_step_is_valid_c_domain(tmp_path, closure):
     props = GProp_GProps()
     BRepGProp.SurfaceProperties_s(shape, props)
     assert props.Mass() / 1e6 == pytest.approx(expect, rel=1e-6)
+
+
+def test_every_point_of_the_space_reaches_the_stack():
+    c = cfg()
+    for p in sm.lhs_candidates(c, 200, seed=3):
+        m = sm.candidate_mesh(c, p)
+        assert m["stack_m"] >= 0.98 * sm.SM_DEFAULTS["stack"] and m["layers"] <= 60
+    for y, r in ((1.0, 1.12), (3.0, 1.25)):          # corners
+        sm.candidate_mesh(c, {"yplus_design": y, "inflation_growth": r})
