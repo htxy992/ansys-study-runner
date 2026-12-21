@@ -4,8 +4,8 @@ Pulls the latest code, makes sure the study exists in Supabase, then works throu
 If the worker stops (crash, network outage), it starts again after a minute.
 #>
 param(
-    [string]$Study = "naca2412-mesh-v1",
-    [string]$StudyFile = "studies\naca2412_mesh.toml",
+    [string]$Study = "sm-naca2412-search",
+    [string]$StudyFile = "studies\sm_naca2412.toml",
     [string]$Root = "C:\ansys-study"
 )
 

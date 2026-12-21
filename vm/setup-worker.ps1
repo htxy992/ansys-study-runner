@@ -5,8 +5,8 @@ Run once in an administrator PowerShell, after Ansys Student is installed and Wo
 started once by hand:
 
     Set-ExecutionPolicy -Scope Process Bypass
-    .\setup-worker.ps1                                   # study naca2412-mesh-v1
-    .\setup-worker.ps1 -Study naca2412-mesh-v1 -KeepUpdates
+    .\setup-worker.ps1                                   # study sm-naca2412-search (SM project search)
+    .\setup-worker.ps1 -Study naca2412-mesh-v1 -StudyFile studies\naca2412_mesh.toml -KeepUpdates
 
 What it does: installs Git and Python (winget), clones ansys-workbench-mcp and ansys-study-runner
 to C:\ansys-study, creates the venv, asks for the Supabase secret key, turns off sleep/hibernate,
@@ -14,8 +14,8 @@ stops Windows Update from restarting on its own (unless -KeepUpdates), and regis
 task that starts the worker at logon and restarts it if it stops.
 #>
 param(
-    [string]$Study = "naca2412-mesh-v1",
-    [string]$StudyFile = "studies\naca2412_mesh.toml",
+    [string]$Study = "sm-naca2412-search",
+    [string]$StudyFile = "studies\sm_naca2412.toml",
     [string]$Root = "C:\ansys-study",
     [switch]$KeepUpdates
 )
