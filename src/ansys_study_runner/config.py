@@ -70,6 +70,7 @@ class SolverCfg:
     chunk: int = 100
     max_iterations: int = 3000
     tolerance: float = 1e-4
+    loose_tolerance: float = 5e-3   # accept a remaining oscillation of Cl/Cd below 0.5 % (mean is reported)
     timeout_min: float = 60.0
 
 

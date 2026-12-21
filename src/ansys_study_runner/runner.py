@@ -189,7 +189,7 @@ class Worker:
         fp = {"mode": mode, "device": self.device, "processes": st.solver.processes,
               "precision": st.solver.precision, "gpu_ids": st.solver.gpu_ids, "aoa": aoa,
               "chunk": st.solver.chunk, "max_iterations": st.solver.max_iterations,
-              "tolerance": st.solver.tolerance, "chord": flow.chord, "velocity": flow.velocity,
+              "tolerance": st.solver.tolerance, "loose_tolerance": st.solver.loose_tolerance, "chord": flow.chord, "velocity": flow.velocity,
               "density": flow.density, "viscosity": flow.viscosity, "turbulence_model": flow.turbulence_model,
               "turbulent_intensity": flow.turbulent_intensity,
               "turbulent_viscosity_ratio": flow.turbulent_viscosity_ratio,
@@ -201,9 +201,12 @@ class Worker:
         patch["info"]["fluent_warnings"] = res.get("warnings")
         if pts:
             main = next((p for p in pts if abs(p["aoa"] - st.aoa[0]) < 1e-9), pts[0])
+            # strict: Cl/Cd settled to the tolerance; loose: mean of a small remaining oscillation
             patch.update(cl=main["cl"], cd=main["cd"], cm=main["cm"], yplus_avg=main["yplus_avg"],
-                         yplus_max=main["yplus_max"], converged=all(p["converged"] for p in pts),
+                         yplus_max=main["yplus_max"], converged=all(p.get("converged_loose", p["converged"]) for p in pts),
                          iterations=sum(p["iterations"] for p in pts))
+            patch["info"]["convergence"] = [{k: p.get(k) for k in ("aoa", "converged", "cl_amp", "cd_amp", "history")}
+                                            for p in pts]
             patch["_points"] = [{k: p.get(k) for k in ("aoa", "cl", "cd", "cm", "yplus_avg", "yplus_max",
                                                        "iterations", "converged")} for p in pts]
         if res.get("ok"):

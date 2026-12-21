@@ -27,6 +27,7 @@ precision = "double"
 chunk = 100            # iterations between convergence checks
 max_iterations = 3000
 tolerance = 1e-4       # relative change of Cl and Cd over the last two chunks
+loose_tolerance = 5e-3 # else accept the mean if Cl/Cd still swing less than 0.5 %
 timeout_min = 45
 
 [fixed]

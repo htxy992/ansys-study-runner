@@ -104,6 +104,20 @@ mesh.PhysicsPreference = MeshPhysicsPreferenceType.CFD
 mesh.SolverPreference = MeshSolverPreferenceType.Fluent
 mesh.ElementSize = q(a["farfield_size"])
 mesh.GrowthRate = float(a["growth_rate"])
+# Default defeaturing would swallow short edges such as a blunt TE; keep it below the smallest cell.
+_te_len = min([e["length"] for e in exp] + [1.0])
+_defeat = min(_te_len / max(int(a["te_divisions"]), 1), a["first_layer_height"] * 5) / 4.0
+for _name in ("DefeaturingTolerance", "DefeatureTolerance", "DefeatureSize"):
+    try:
+        setattr(mesh, _name, q(_defeat))
+        break
+    except Exception:
+        pass
+for _name in ("CurvatureMinimumSize", "MinimumSize"):
+    try:
+        setattr(mesh, _name, q(_defeat * 2))
+    except Exception:
+        pass
 
 m = mesh.AddAutomaticMethod()
 m.Location = sel([gb.Id])
@@ -153,7 +167,7 @@ if mesh.Elements:
                         ("aspect_ratio", MeshMetricType.AspectRatio)):
         mesh.MeshMetric = metric
         out[key] = {"min": float(str(mesh.Minimum)), "max": float(str(mesh.Maximum)), "avg": float(str(mesh.Average))}
-    mesh.MeshMetric = MeshMetricType.None
+    mesh.MeshMetric = getattr(MeshMetricType, "None")
 msgs = []
 for x in ExtAPI.Application.Messages:
     msgs.append(str(x.DisplayString)[:300])

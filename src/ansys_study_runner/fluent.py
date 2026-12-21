@@ -150,10 +150,18 @@ try:
                 if ok:
                     conv = True
                     break
+        # Not settled (e.g. slight shedding at a blunt TE): report the mean of the last samples and
+        # how much they still move, so the study can decide what counts as converged.
+        tail = hist[-6:]
+        mean = {k: sum(h[k] for h in tail) / len(tail) for k in ("cl", "cd", "cm")}
+        amp = {k: (max(h[k] for h in tail) - min(h[k] for h in tail)) / max(abs(mean[k]), 1e-4) for k in ("cl", "cd")}
+        final = hist[-1] if conv else mean
+        loose = conv or (amp["cl"] < P["loose_tolerance"] and amp["cd"] < P["loose_tolerance"])
         y = compute(["yp_avg", "yp_max"])
-        pt = {"aoa": aoa, "cl": hist[-1]["cl"], "cd": hist[-1]["cd"], "cm": hist[-1]["cm"],
+        pt = {"aoa": aoa, "cl": final["cl"], "cd": final["cd"], "cm": final["cm"],
               "yplus_avg": y.get("yp_avg"), "yplus_max": y.get("yp_max"), "iterations": it, "converged": conv,
-              "solve_s": round(time.time() - t0, 1)}
+              "converged_loose": loose, "cl_amp": amp["cl"], "cd_amp": amp["cd"],
+              "history": hist[-30:], "solve_s": round(time.time() - t0, 1)}
         res["points"].append(pt)
         save()
     res["ok"] = True
