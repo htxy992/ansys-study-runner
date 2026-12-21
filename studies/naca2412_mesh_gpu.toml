@@ -23,7 +23,7 @@ turbulent_viscosity_ratio = 1.0
 mode = "slab"          # "slab" = one-cell-thick 3D case, needed for the GPU solver
 device = "gpu"         # "gpu" needs mode = "slab" (Fluent GPU solver, CUDA on NVIDIA)
 processes = 4          # Ansys Student: 4-way parallel
-precision = "single"   # GPU solver: single precision uses the FP32 cores
+precision = "double"   # single precision (FP32) is faster on consumer GPUs but too coarse for a 46 µm first cell in a 20 m domain
 chunk = 100            # iterations between convergence checks
 max_iterations = 3000
 tolerance = 1e-4       # relative change of Cl and Cd over the last two chunks
