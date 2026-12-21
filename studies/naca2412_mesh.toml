@@ -1,0 +1,49 @@
+# Mesh + geometry study for the NACA 2412 (2D, Ansys Meshing + Fluent, CPU).
+# Everything not listed in [space] is taken from [fixed], then from the built-in defaults.
+
+[study]
+name = "naca2412-mesh-v1"
+description = "Mesh independence and trailing-edge treatment, NACA 2412, Re 1e6"
+aoa = [4.0]                                    # angle(s) for DOE/optimisation runs
+polar = [-4.0, 0.0, 4.0, 8.0, 10.0, 12.0, 14.0, 16.0]   # angles for 'enqueue --polar'
+doe_samples = 60
+cell_limit = 1000000                           # Ansys Student fluids limit
+seed = 1
+
+[flow]
+re = 1.0e6
+chord = 1.0
+density = 1.225
+viscosity = 1.7894e-5
+turbulence_model = "sst"                       # or "spalart-allmaras"
+turbulent_intensity = 0.001
+turbulent_viscosity_ratio = 1.0
+
+[solver]
+mode = "2d"            # "slab" = one-cell-thick 3D case, needed for the GPU solver
+device = "cpu"         # "gpu" needs mode = "slab" (Fluent GPU solver, CUDA on NVIDIA)
+processes = 4          # Ansys Student: 4-way parallel
+precision = "double"
+chunk = 100            # iterations between convergence checks
+max_iterations = 3000
+tolerance = 1e-4       # relative change of Cl and Cd over the last two chunks
+timeout_min = 45
+
+[fixed]
+naca = "2412"
+
+[space]
+te_mode = ["sharp", "blunt", "truncated", "round"]
+n_points = { kind = "int", low = 40, high = 300 }
+spacing = ["cosine", "half_cosine", "uniform"]
+te_cut = { kind = "float", low = 0.97, high = 0.995 }       # only used by te_mode = truncated
+farfield_radius = { kind = "float", low = 10, high = 60 }   # chords
+method = ["quad_dominant", "triangles"]
+yplus_target = { kind = "log", low = 0.3, high = 5.0 }
+inflation_layers = { kind = "int", low = 10, high = 40 }
+inflation_growth = { kind = "float", low = 1.05, high = 1.25 }
+surface_divisions = { kind = "int", low = 80, high = 400 }  # per side
+surface_bias = { kind = "float", low = 1.0, high = 20.0 }
+te_divisions = { kind = "int", low = 2, high = 16 }
+farfield_size = { kind = "log", low = 0.3, high = 5.0 }     # chords
+growth_rate = { kind = "float", low = 1.05, high = 1.25 }

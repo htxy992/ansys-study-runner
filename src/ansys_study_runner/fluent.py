@@ -71,7 +71,6 @@ try:
     rd = st.solution.report_definitions
     zones = list(st.setup.cell_zone_conditions.fluid.get_object_names())
     rd.volume["oq"] = {"report_type": "volume-min", "field": "orthogonal-quality", "cell_zones": zones}
-    rd.volume["ncells"] = {"report_type": "volume-sum", "field": "cell-element-type", "cell_zones": zones}
 
     vis = st.setup.models.viscous
     if P["turbulence_model"] == "spalart-allmaras":
@@ -115,8 +114,10 @@ try:
     for name in ("cl", "cd", "cm"):
         soft("coefficient " + name, lambda: setattr(getattr(rd, {"cl": "lift", "cd": "drag", "cm": "moment"}[name])[name],
                                                     "report_output_type", {"cl": "Lift Coefficient", "cd": "Drag Coefficient", "cm": "Moment Coefficient"}[name]))
-    for eq in ("continuity", "x-velocity", "y-velocity", "z-velocity", "k", "omega", "nut"):
-        soft("residual " + eq, lambda: setattr(st.solution.monitor.residual.equations[eq], "absolute_criteria", 1e-12))
+    # convergence is judged on Cl/Cd below; residual criteria must not stop the iterations early
+    eqs = st.solution.monitor.residual.equations
+    for eq in list(eqs.get_object_names()):
+        soft("residual " + eq, lambda: setattr(eqs[eq], "absolute_criteria", 1e-12))
 
     initialized = False
     for aoa in P["aoa"]:
@@ -130,7 +131,7 @@ try:
             initialized = True
             q = compute(["oq"])
             res["min_orth_quality"] = q.get("oq")
-            soft("cell count", lambda: res.__setitem__("cells_fluent", compute(["ncells"]).get("ncells")))
+
         t0 = time.time()
         hist, it, conv = [], 0, False
         while it < P["max_iterations"]:
