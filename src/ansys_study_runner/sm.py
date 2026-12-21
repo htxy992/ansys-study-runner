@@ -326,6 +326,9 @@ def family_score(m: dict, weights: dict | None = None) -> float:
     if m["yplus_max_sel"] > 5.0:
         s += 2.0 * (m["yplus_max_sel"] - 5.0)
     s += w["cells"] * 100.0 * math.log10(max(m["cells_sel"], 1) / 1e4)
+    skew = m.get("max_skewness_sel") or 0.0
+    if skew > 0.9:                       # degenerate cells (Ansys: > 0.95 unacceptable for CFD)
+        s += w.get("skew", 50.0) * (skew - 0.9)
     return float(s)
 
 
@@ -360,7 +363,15 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
         worker.mesher = WorkbenchMesher(worker.workdir / "workbench")
     margs = mesh_args(cfg, p, info)
     t = time.time()
-    stats = worker.mesher.mesh(rdir / "domain.step", info, margs, rdir / "mesh.msh", mode="2d", script=SM_MESH_SCRIPT)
+    try:
+        stats = worker.mesher.mesh(rdir / "domain.step", info, margs, rdir / "mesh.msh", mode="2d", script=SM_MESH_SCRIPT)
+    except Exception:
+        # a mesher crash can leave Workbench in a bad state: start a fresh session for the next run
+        try:
+            worker.mesher.close()
+        finally:
+            worker.mesher = None
+        raise
     cells = int(stats.get("elements") or 0)
     nwall = wall_faces(rdir / "mesh.msh")
     patch: dict[str, Any] = {

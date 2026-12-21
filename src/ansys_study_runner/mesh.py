@@ -215,7 +215,20 @@ class WorkbenchMesher:
                                % (e, json.dumps(msgs, default=str)[:1500], json.dumps(stats.get("messages"))[:800]))
         where = self._wb(MSH_PATH_CODE, {"system": SYSTEM}, "mesh path")
         if not where.get("exists"):
-            raise RuntimeError("Workbench did not write the Fluent mesh (%s)" % where.get("path"))
+            # seen after a previous large mesh in the same session: update once more, then give up
+            try:
+                self._call("mcp_update", "update mesh (retry)", system=SYSTEM, component="Mesh", refresh_only=False)
+            except Exception as e:
+                log.warning("mesh update retry failed: %s", e)
+            where = self._wb(MSH_PATH_CODE, {"system": SYSTEM}, "mesh path")
+        if not where.get("exists"):
+            try:
+                msgs = self._wb("_mcp_result = mcp_messages(10)", {}, "messages")
+            except Exception:
+                msgs = None
+            self._ready = False   # start from a fresh project next time
+            raise RuntimeError("Workbench did not write the Fluent mesh (%s) | messages: %s"
+                               % (where.get("path"), json.dumps(msgs, default=str)[:1200]))
         out_msh.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(where["path"], out_msh)
         if mode == "slab":
