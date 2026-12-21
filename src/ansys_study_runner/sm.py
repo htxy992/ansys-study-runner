@@ -81,8 +81,8 @@ class SMConfig:
     max_iterations: int = 2000
     window: int = 500
     chunk: int = 100
-    tol_cl: float = 1.0e-4
-    tol_cd: float = 2.0e-5
+    tol_cl: float = 8.0e-4
+    tol_cd: float = 2.7e-5
     tol_monitor: float = 1.0e-3
     tol_mdot: float = 1.0e-4
     processes: int = 4
