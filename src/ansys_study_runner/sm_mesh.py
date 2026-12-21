@@ -122,16 +122,25 @@ m = mesh.AddAutomaticMethod()
 m.Location = sel([gb.Id])
 qd = enum_value(MethodType, ("QuadDominant", "QuadrilateralDominant", "Automatic"))
 setp(m, ("Method",), qd, "method")
-# the enum's name differs between releases: take it from the property itself
-try:
-    import System
-    et = m.FreeFaceMeshType.GetType()
-    names = list(System.Enum.GetNames(et))
-    log.append("FreeFaceMeshType values: %s" % ", ".join(names))
-    pick = [n for n in names if "quad" in n.lower() and "tri" not in n.lower()]
-    setp(m, ("FreeFaceMeshType",), System.Enum.Parse(et, pick[0]), "free face mesh type")
-except Exception as e:
-    log.append("free face mesh type FAILED: %s" % str(e)[:120])
+# Free Face Mesh Type: an int-backed property in 2026 R1; pick the value whose read-back says All Quad
+ffm_ok = False
+for v in (2, 0, 1, 3, 4):
+    try:
+        m.FreeFaceMeshType = v
+    except Exception as e:
+        try:
+            import System
+            m.FreeFaceMeshType = System.Enum.ToObject(m.FreeFaceMeshType.GetType(), v)
+        except Exception as e2:
+            log.append("free face mesh type %d: %s" % (v, str(e2)[:80]))
+            continue
+    shown = readback(m).get("Free Face Mesh Type", "")
+    log.append("free face mesh type %d -> %s" % (v, shown))
+    if "all quad" in shown.lower():
+        ffm_ok = True
+        break
+if not ffm_ok:
+    raise Exception("could not set Free Face Mesh Type to All Quad: %s" % "; ".join(log[-5:]))
 
 # the single face sizing (P4 in the brief)
 s = mesh.AddSizing()
