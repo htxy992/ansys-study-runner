@@ -18,7 +18,7 @@ import numpy as np
 from scipy.interpolate import BSpline, make_interp_spline
 
 from .naca import Airfoil, AirfoilSpec, naca4
-from .step import Edge, Face, StepWriter, Vertex
+from .step import Edge, Face, SolidStepWriter, StepWriter, Vertex
 
 
 @dataclass(frozen=True)
@@ -135,11 +135,19 @@ class Domain:
             "edges": [edge_info(e) for e in self.edges],
         }
 
-    def write(self, step_path: str | Path, info_path: str | Path | None = None) -> dict:
+    def write(self, step_path: str | Path, info_path: str | Path | None = None, span: float | None = None) -> dict:
+        """Write the domain as STEP: a 2D surface body, or with `span` (in chords) a one-cell-thick
+        extruded solid for 3D-only solvers (Fluent GPU solver)."""
         step_path = Path(step_path)
         step_path.parent.mkdir(parents=True, exist_ok=True)
-        step_path.write_text(StepWriter().document(self.face, name=step_path.stem), encoding="ascii")
+        if span:
+            dz = span * self.spec.airfoil.chord
+            text = SolidStepWriter().solid_document(self.face, dz, name=step_path.stem)
+        else:
+            text = StepWriter().document(self.face, name=step_path.stem)
+        step_path.write_text(text, encoding="ascii")
         info = self.info()
+        info["span"] = span * self.spec.airfoil.chord if span else None
         if info_path:
             Path(info_path).write_text(json.dumps(info, indent=2), encoding="utf-8")
         return info

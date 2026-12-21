@@ -139,6 +139,9 @@ class StepWriter:
         fid = self.face(face)
         shell = self.add(f"OPEN_SHELL('',(#{fid}))")
         sbsm = self.add(f"SHELL_BASED_SURFACE_MODEL('',(#{shell}))")
+        return self._wrap(sbsm, "MANIFOLD_SURFACE_SHAPE_REPRESENTATION", name, tol)
+
+    def _wrap(self, item: int, rep_type: str, name: str, tol: float) -> str:
         origin = self.axis((0, 0, 0))
         lu = self.add("( LENGTH_UNIT() NAMED_UNIT(*) SI_UNIT($,.METRE.) )")
         au = self.add("( NAMED_UNIT(*) PLANE_ANGLE_UNIT() SI_UNIT($,.RADIAN.) )")
@@ -148,7 +151,7 @@ class StepWriter:
             "( GEOMETRIC_REPRESENTATION_CONTEXT(3) GLOBAL_UNCERTAINTY_ASSIGNED_CONTEXT((#%d)) "
             "GLOBAL_UNIT_ASSIGNED_CONTEXT((#%d,#%d,#%d)) REPRESENTATION_CONTEXT('','3D') )" % (unc, lu, au, su)
         )
-        rep = self.add(f"MANIFOLD_SURFACE_SHAPE_REPRESENTATION('{name}',(#{origin},#{sbsm}),#{ctx})")
+        rep = self.add(f"{rep_type}('{name}',(#{origin},#{item}),#{ctx})")
         app = self.add("APPLICATION_CONTEXT('automotive design')")
         self.add(f"APPLICATION_PROTOCOL_DEFINITION('international standard','automotive_design',2000,#{app})")
         pctx = self.add(f"PRODUCT_CONTEXT('',#{app},'mechanical')")
@@ -168,3 +171,111 @@ class StepWriter:
         )
         body = "".join(f"#{i}={t};\n" for i, t in enumerate(self.lines, 1))
         return head + body + "ENDSEC;\nEND-ISO-10303-21;\n"
+
+
+# ---------------------------------------------------------------------------
+# Extruded solid (pseudo-2D slab for 3D-only solvers such as the Fluent GPU solver)
+
+
+class SolidStepWriter(StepWriter):
+    """Extrudes a Face by `span` in +z and writes it as a closed B-rep solid.
+
+    Side faces: lines -> PLANE, arcs -> CYLINDRICAL_SURFACE, B-splines -> SURFACE_OF_LINEAR_EXTRUSION.
+    """
+
+    def point3(self, p, z: float) -> int:
+        return self.add(f"CARTESIAN_POINT('',{_pt((p[0], p[1], z))})")
+
+    def vertex_z(self, v: Vertex, z: float) -> int:
+        key = (id(v), z)
+        if key not in self._vz:
+            self._vz[key] = self.add(f"VERTEX_POINT('',#{self.point3(v.xy, z)})")
+        return self._vz[key]
+
+    def curve_z(self, e: Edge, z: float) -> int:
+        if e.kind == "line":
+            p0 = np.array(e.start.xy, float)
+            d = np.array(e.end.xy, float) - p0
+            length = float(np.linalg.norm(d))
+            pid = self.point3(p0, z)
+            did = self.direction((d[0] / length, d[1] / length, 0.0))
+            vid = self.add(f"VECTOR('',#{did},{_f(length)})")
+            return self.add(f"LINE('',#{pid},#{vid})")
+        if e.kind == "arc":
+            ax = self.axis((e.center[0], e.center[1], z))
+            return self.add(f"CIRCLE('',#{ax},{_f(e.radius)})")
+        cps = ",".join(f"#{self.point3(p, z)}" for p in e.ctrl)
+        mults = ",".join(str(m) for m in e.mults)
+        knots = ",".join(_f(k) for k in e.knots)
+        return self.add(
+            f"B_SPLINE_CURVE_WITH_KNOTS('',{e.degree},({cps}),.UNSPECIFIED.,.F.,.F.,"
+            f"({mults}),({knots}),.UNSPECIFIED.)"
+        )
+
+    def edge_z(self, e: Edge, z: float) -> tuple[int, int]:
+        key = (id(e), z)
+        if key not in self._ez:
+            c = self.curve_z(e, z)
+            eid = self.add(f"EDGE_CURVE('{e.name}',#{self.vertex_z(e.start, z)},#{self.vertex_z(e.end, z)},#{c},.T.)")
+            self._ez[key] = (eid, c)
+        return self._ez[key]
+
+    def vertical(self, v: Vertex, span: float) -> int:
+        if id(v) not in self._vert:
+            pid = self.point3(v.xy, 0.0)
+            did = self.direction((0, 0, 1))
+            vec = self.add(f"VECTOR('',#{did},{_f(span)})")
+            line = self.add(f"LINE('',#{pid},#{vec})")
+            self._vert[id(v)] = self.add(
+                f"EDGE_CURVE('',#{self.vertex_z(v, 0.0)},#{self.vertex_z(v, span)},#{line},.T.)")
+        return self._vert[id(v)]
+
+    def oe(self, eid: int, sense: bool) -> int:
+        return self.add(f"ORIENTED_EDGE('',*,*,#{eid},{'.T.' if sense else '.F.'})")
+
+    def cap(self, f: Face, z: float, top: bool) -> int:
+        def loop(edges):
+            ids = [self.oe(self.edge_z(e, z)[0], s) for e, s in edges]
+            return self.add("EDGE_LOOP('',(" + ",".join(f"#{i}" for i in ids) + "))")
+        flag = ".T." if top else ".F."
+        bounds = [self.add(f"FACE_OUTER_BOUND('',#{loop(f.outer)},{flag})")]
+        bounds += [self.add(f"FACE_BOUND('',#{loop(h)},{flag})") for h in f.holes]
+        plane = self.add(f"PLANE('',#{self.axis((0, 0, z))})")
+        return self.add("ADVANCED_FACE('" + ("sym_top" if top else "sym_bottom") + "',("
+                        + ",".join(f"#{b}" for b in bounds) + f"),#{plane},{flag})")
+
+    def side(self, e: Edge, sense: bool, span: float) -> int:
+        a, b = (e.start, e.end) if sense else (e.end, e.start)
+        bot, bot_curve = self.edge_z(e, 0.0)
+        top, _ = self.edge_z(e, span)
+        ids = [self.oe(bot, sense), self.oe(self.vertical(b, span), True),
+               self.oe(top, not sense), self.oe(self.vertical(a, span), False)]
+        lp = self.add("EDGE_LOOP('',(" + ",".join(f"#{i}" for i in ids) + "))")
+        bound = self.add(f"FACE_OUTER_BOUND('',#{lp},.T.)")
+        # outward normal of the side face = loop direction x z
+        pa, pb = np.array(a.xy, float), np.array(b.xy, float)
+        if e.kind == "line":
+            d = pb - pa
+            n = np.array([d[1], -d[0]]) / np.linalg.norm(d)
+            ax = self.axis((pa[0], pa[1], 0.0), z=(n[0], n[1], 0.0), x=(0, 0, 1))
+            surf, same = self.add(f"PLANE('',#{ax})"), True
+        elif e.kind == "arc":
+            surf = self.add(f"CYLINDRICAL_SURFACE('',#{self.axis((e.center[0], e.center[1], 0.0))},{_f(e.radius)})")
+            # arcs run counter-clockwise start -> end; used forward the outward side is away from the centre
+            same = sense
+        else:
+            did = self.direction((0, 0, 1))
+            vec = self.add(f"VECTOR('',#{did},{_f(span)})")
+            surf = self.add(f"SURFACE_OF_LINEAR_EXTRUSION('',#{bot_curve},#{vec})")
+            same = sense
+        return self.add(f"ADVANCED_FACE('{e.name}',(#{bound}),#{surf},{'.T.' if same else '.F.'})")
+
+    def solid_document(self, face: Face, span: float, name: str = "domain", tol: float = 1e-7) -> str:
+        self._vz, self._ez, self._vert = {}, {}, {}
+        faces = [self.cap(face, 0.0, False), self.cap(face, span, True)]
+        for lp in [face.outer] + face.holes:
+            for e, s in lp:
+                faces.append(self.side(e, s, span))
+        shell = self.add("CLOSED_SHELL('',(" + ",".join(f"#{f}" for f in faces) + "))")
+        brep = self.add(f"MANIFOLD_SOLID_BREP('{name}',#{shell})")
+        return self._wrap(brep, "ADVANCED_BREP_SHAPE_REPRESENTATION", name, tol)

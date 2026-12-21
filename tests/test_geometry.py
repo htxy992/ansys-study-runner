@@ -72,3 +72,28 @@ def test_step_valid_face(tmp_path, mode, n):
     props = GProp_GProps(); BRepGProp.SurfaceProperties_s(shape, props)
     area = props.Mass() / 1e6  # OCC reads metres as mm
     assert abs(area - info["domain_area"]) / info["domain_area"] < 1e-5
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_step_extruded_solid(tmp_path, mode):
+    from OCP.BRepCheck import BRepCheck_Analyzer
+    from OCP.GProp import GProp_GProps
+    from OCP.BRepGProp import BRepGProp
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+
+    dom = build_domain(DomainSpec(AirfoilSpec("2412", n_points=80, te_mode=mode), farfield_radius=15))
+    info = dom.write(tmp_path / "s.step", span=0.05)
+    shape = _read_step(tmp_path / "s.step")
+    assert BRepCheck_Analyzer(shape).IsValid()
+    def count(kind):
+        e = TopExp_Explorer(shape, kind); c = 0
+        while e.More():
+            c += 1; e.Next()
+        return c
+    assert count(TopAbs_SOLID) == 1
+    assert count(TopAbs_FACE) == 2 + len(info["edges"])
+    props = GProp_GProps(); BRepGProp.VolumeProperties_s(shape, props)
+    vol = props.Mass() / 1e9
+    assert vol > 0
+    assert abs(vol - info["domain_area"] * 0.05) / (info["domain_area"] * 0.05) < 1e-5
