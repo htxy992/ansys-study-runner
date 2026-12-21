@@ -41,15 +41,14 @@ mono = 0.5
 band = 0.02              # per % of wall (x/c 0.01..0.99) outside y+ 1..5
 cells = 0.01             # per decade of cells of the selected mesh, x100
 
-[sm.ref]                 # reference meshes (not part of any family): fine biased wall divisions
-wall_divisions = [300, 450]
-face_size = [0.08, 0.05]
-bias = 10.0
-te_divisions = 16
-yplus = 0.5
-inflation_growth = 1.15
-normal_angle_deg = 1.0
-local_min_size = 2.0e-4
+[sm.ref]                 # reference meshes per geometry (not part of any family): same method, much finer
+face_size = [0.06, 0.04]
+normal_angle_deg = [0.5, 0.3]
+local_min_size = [1.5e-4, 1.0e-4]
+face_growth = 1.1
+yplus = 0.7
+inflation_growth = 1.18
+wall_divisions = [0, 0]  # >0 adds hard biased wall divisions (mesher crashed with them + inflation in 2026 R1)
 
 [sm.space]
 normal_angle_deg = { kind = "log", low = 0.5, high = 12.0 }     # Capture Curvature Normal Angle [deg]

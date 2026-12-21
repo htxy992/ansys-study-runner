@@ -90,10 +90,10 @@ class SMConfig:
     cell_limit: int = 1_000_000
     doe_candidates: int = 10
     auto_batch: int = 3
-    ref: dict = field(default_factory=lambda: {"wall_divisions": [300, 450], "face_size": [0.08, 0.05],
-                                               "bias": 10.0, "te_divisions": 16, "yplus": 0.5,
-                                               "inflation_growth": 1.1, "normal_angle_deg": 1.0,
-                                               "local_min_size": 2.0e-4})
+    ref: dict = field(default_factory=lambda: {"face_size": [0.06, 0.04], "normal_angle_deg": [0.5, 0.3],
+                                               "local_min_size": [1.5e-4, 1.0e-4], "yplus": 0.7,
+                                               "inflation_growth": 1.18, "face_growth": 1.1,
+                                               "wall_divisions": [0, 0], "bias": 10.0, "te_divisions": 16})
     space: list[Param] = field(default_factory=list)
     weights: dict = field(default_factory=lambda: {"cd": 1.0, "cl": 0.5, "mono": 0.5, "band": 0.05, "cells": 0.01})
 
@@ -147,17 +147,27 @@ def geometry_key(te_closure: str, te_ext: float) -> str:
 
 
 def reference_runs(cfg: SMConfig, te_closure: str, te_ext: float) -> list[dict]:
+    """Two reference meshes of a geometry: the same method as the families, but much finer
+    (smaller normal angle and local min size, small P4, y+ below 1). Optional hard wall divisions
+    (wall_divisions > 0) exist for experiments; the 2026 R1 mesher crashed with them plus inflation."""
     r = cfg.ref
     h1 = h1_from_yplus(cfg, float(r["yplus"]))
     n = layers_for_stack(h1, float(r["inflation_growth"]), 0.04)
+
+    def lv(key, i):
+        v = r.get(key, 0)
+        return v[i] if isinstance(v, list) else v
     out = []
-    for lvl, (divs, size) in enumerate(zip(r["wall_divisions"], r["face_size"])):
-        out.append({"kind": "reference", "ref_key": geometry_key(te_closure, te_ext), "level": lvl,
-                    "te_closure": te_closure, "te_ext": 1.0 if te_closure == "arc" else float(te_ext),
-                    "normal_angle_deg": float(r["normal_angle_deg"]), "local_min_size": float(r["local_min_size"]),
-                    "face_growth": 1.1, "h1": h1, "layers": n, "inflation_growth": float(r["inflation_growth"]),
-                    "face_size": float(size), "ref_wall_divisions": int(divs), "ref_wall_bias": float(r["bias"]),
-                    "ref_te_divisions": int(r["te_divisions"])})
+    for i in range(len(r["face_size"])):
+        run = {"kind": "reference", "ref_key": geometry_key(te_closure, te_ext), "level": i,
+               "te_closure": te_closure, "te_ext": 1.0 if te_closure == "arc" else float(te_ext),
+               "normal_angle_deg": float(lv("normal_angle_deg", i)), "local_min_size": float(lv("local_min_size", i)),
+               "face_growth": float(r.get("face_growth", 1.1)), "h1": h1, "layers": n,
+               "inflation_growth": float(r["inflation_growth"]), "face_size": float(lv("face_size", i))}
+        if lv("wall_divisions", i):
+            run.update(ref_wall_divisions=int(lv("wall_divisions", i)), ref_wall_bias=float(r.get("bias", 10.0)),
+                       ref_te_divisions=int(r.get("te_divisions", 16)))
+        out.append(run)
     return out
 
 
