@@ -63,18 +63,30 @@ For 5 unattended days: turn off sleep, and pause Windows Update for the period.
 
 ## GPU (CUDA, e.g. RTX 3060 Mobile)
 
-The Fluent GPU solver runs on NVIDIA GPUs via CUDA, but it is 3D only. `mode = "slab"` therefore extrudes the 2D domain by one cell (`span`, default 0.05 chord) with symmetry on both sides, which gives the same 2D flow. See `studies/naca2412_mesh_gpu.toml`.
+The Fluent GPU solver runs on NVIDIA GPUs via CUDA, but it is 3D only. With `mode = "slab"` the runner meshes in 2D as usual and then extrudes the Fluent mesh by exactly one cell (`span`, default 0.05 chord) with a symmetry zone on each side: triangles become wedges, quads become hexahedra, the inflation layers stay identical. No 3D meshing involved. See `studies/naca2412_mesh_gpu.toml`.
 
 ```powershell
 ansys-study check                                  # shows the GPU, VRAM, driver and CUDA version
+ansys-study try studies\naca2412_mesh_gpu.toml --device gpu   # one test run first
 ansys-study run naca2412-mesh-gpu-v1 --device gpu  # this worker only takes GPU runs
 ```
 
+Tested on 2026-12-21 (Ansys Student 2026 R1, Ryzen 7 9700X, same design and mesh, 11.6k cells, α = 4°, Re = 1e6):
+
+| Case | Cl | Cd | Solve |
+|---|---|---|---|
+| 2D, double precision | 0.5769 | 0.01726 | 53 s |
+| Slab, double precision (CPU) | 0.5829 | 0.01611 | 59 s |
+| Slab, single precision (CPU) | 0.5883 | 0.01565 | 57 s |
+
+On this deliberately coarse mesh the slab differs from 2D by about 1 % in Cl and 7 % in Cd, and single precision moves it further away (the first cell is 46 µm in a 40 m domain). Use double precision, and before trusting GPU results run the refinement series in both modes and check that the difference shrinks.
+
 Notes:
-- The GPU solver needs a license that includes it; check with `ansys-study try studies\naca2412_mesh_gpu.toml --device gpu` before a long study.
+- The GPU solver needs a license and install that include it. On an AMD Radeon RX 9070 XT with Ansys Student, Fluent stopped with "GPU library loading failed"; the run is reported as failed, not as a result. Try `ansys-study try ... --device gpu` on the target machine first.
 - Ansys Student runs on Windows 10/11 only, so a Linux laptop needs Windows (dual boot) or a university Linux license.
 - 6 GB VRAM is plenty for the Student limit of 1M cells.
 - CPU and GPU workers can share one study: a run's `device` column is `any`, `cpu` or `gpu`.
+- `ansys-study geometry out.step --span 0.05` also writes the extruded domain as a solid STEP for other tools.
 
 ## Study file
 
@@ -110,6 +122,7 @@ group by 1 order by 3;
 - Ansys Student runs one application at a time: the runner closes Meshing before Fluent starts.
 - Convergence: Cl and Cd change less than `tolerance` (relative) over two chunks of iterations. If they keep swinging (shedding at a blunt TE), the mean of the last samples is reported and the run counts as converged when the swing is below `loose_tolerance`; the swing is stored in `runs.info`.
 - Cells above `cell_limit` are skipped without solving.
+- A run fails (instead of reporting numbers) when the mesh has non-positive cell volumes or Fluent reports floating point exceptions or divergence.
 
 ## Tests
 
