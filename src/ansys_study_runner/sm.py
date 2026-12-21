@@ -199,13 +199,14 @@ def wall_post(wall: dict[str, list[float]]) -> dict:
 
 
 def wall_faces(msh_path: Path) -> int | None:
+    """Number of wall faces on the airfoil (= chordwise wall resolution, both sides and TE)."""
     try:
         m = read_msh(msh_path)
-    except Exception:
-        return None
-    for zid, (_t, name) in m.zone_names.items():
-        if name == "airfoil" and zid in m.face_zones:
-            return len(m.face_zones[zid].faces)
+        for zid, (_t, name) in m.zone_names.items():
+            if name == "airfoil" and zid in m.face_zones:
+                return len(m.face_zones[zid].nodes)
+    except Exception as e:
+        log.warning("wall face count failed: %s", e)
     return None
 
 
