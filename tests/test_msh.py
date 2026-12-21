@@ -109,9 +109,12 @@ def test_extrude_roundtrip(tmp_path, binary, to_c1):
     m = read_msh(tmp_path / "m2.msh")
     assert m.n_cells == len(cells) and len(m.nodes) == len(nodes)
     assert m.zone_names[3] == ("wall", "airfoil")
-    info = extrude(m, 0.05, tmp_path / "m3.msh")
+    info = extrude(m, 0.05, tmp_path / "m3.msh", fluent_3d=False)
     assert info["normals_point_to_c1"] == to_c1
     assert info["wedges"] == 12 and info["hexes"] == 18
     _check_3d(tmp_path / "m3.msh", 0.05, 3.0, to_c1)
+    # Fluent 3D: every face reversed, i.e. consistent under the opposite convention
+    extrude(m, 0.05, tmp_path / "f3.msh", fluent_3d=True)
+    _check_3d(tmp_path / "f3.msh", 0.05, 3.0, not to_c1)
     txt = (tmp_path / "m3.msh").read_text()
     assert "symmetry sym_bottom" in txt and "velocity-inlet inlet" in txt

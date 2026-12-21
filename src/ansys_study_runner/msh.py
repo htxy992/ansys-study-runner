@@ -254,10 +254,17 @@ def _normal_points_to_c1(m: Mesh2D, loops: list[list[int]]) -> bool:
     return votes > 0
 
 
-def extrude(m: Mesh2D, span: float, out: str | Path, title: str = "") -> dict:
-    """Write a 3D ASCII .msh with one layer of cells of thickness `span`."""
+def extrude(m: Mesh2D, span: float, out: str | Path, title: str = "", fluent_3d: bool = True) -> dict:
+    """Write a 3D ASCII .msh with one layer of cells of thickness `span`.
+
+    The faces are first built so that their right-hand normal relates to c0/c1 the same way as the
+    2D edges' (b - a) x z normal does in the input. Fluent's 3D convention turns out to be the
+    opposite of that (all cells had non-positive volume in Fluent 2026 R1), so with fluent_3d every
+    face's node order is reversed.
+    """
     loops = _cell_loops(m)
     to_c1 = _normal_points_to_c1(m, loops)
+    rev = fluent_3d
     nn = len(m.nodes)
     ids = set(m.face_zones) | {m.cell_zone, m.node_zone}
     z_bot, z_top = max(ids) + 1, max(ids) + 2
@@ -275,14 +282,15 @@ def extrude(m: Mesh2D, span: float, out: str | Path, title: str = "") -> dict:
         for nodes, c0, c1 in zip(fz.nodes, fz.c0, fz.c1):
             a, b = nodes[0], nodes[-1]
             # side face a, b, b', a': its right-hand normal equals the 2D (b - a) x z, so c0/c1 keep their meaning
-            lines.append("4 %x %x %x %x %x %x" % (a, b, b + nn, a + nn, c0, c1))
+            q = (a + nn, b + nn, b, a) if rev else (a, b, b + nn, a + nn)
+            lines.append("4 %x %x %x %x %x %x" % (q + (c0, c1)))
         zones_out.append((zid, fz.bctype, lines))
     bot, top = [], []
     for c in range(1, m.n_cells + 1):
         loop = loops[c]  # counter-clockwise seen from +z -> right-hand normal +z
         # boundary faces: c0 = cell, c1 = 0 (outside); normal must point outward if normals point to c1
-        down = loop[::-1] if to_c1 else loop
-        up = loop if to_c1 else loop[::-1]
+        down = loop[::-1] if to_c1 != rev else loop
+        up = loop if to_c1 != rev else loop[::-1]
         bot.append("%x " % len(loop) + " ".join("%x" % v for v in down) + " %x 0" % c)
         top.append("%x " % len(loop) + " ".join("%x" % (v + nn) for v in up) + " %x 0" % c)
     zones_out += [(z_bot, BC_SYMMETRY, bot), (z_top, BC_SYMMETRY, top)]
@@ -318,4 +326,4 @@ def extrude(m: Mesh2D, span: float, out: str | Path, title: str = "") -> dict:
             t, nm = names[zid]
             f.write("(45 (%d %s %s)())\n" % (zid, t, nm))
     return {"cells": m.n_cells, "faces": n_faces, "nodes": 2 * nn, "wedges": ctype.count(6), "hexes": ctype.count(4),
-            "symmetry_zones": [z_bot, z_top], "normals_point_to_c1": to_c1}
+            "symmetry_zones": [z_bot, z_top], "normals_point_to_c1": to_c1, "reversed": rev}

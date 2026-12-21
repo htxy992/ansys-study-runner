@@ -71,6 +71,7 @@ try:
     rd = st.solution.report_definitions
     zones = list(st.setup.cell_zone_conditions.fluid.get_object_names())
     rd.volume["oq"] = {"report_type": "volume-min", "field": "orthogonal-quality", "cell_zones": zones}
+    rd.volume["vmin"] = {"report_type": "volume-min", "field": "cell-volume", "cell_zones": zones}
 
     vis = st.setup.models.viscous
     if P["turbulence_model"] == "spalart-allmaras":
@@ -129,8 +130,11 @@ try:
         if not initialized:
             st.solution.initialization.hybrid_initialize()
             initialized = True
-            q = compute(["oq"])
+            q = compute(["oq", "vmin"])
             res["min_orth_quality"] = q.get("oq")
+            res["min_cell_volume"] = q.get("vmin")
+            if q.get("vmin") is not None and q["vmin"] <= 0:
+                raise RuntimeError("mesh has cells with non-positive volume (min %g)" % q["vmin"])
 
         t0 = time.time()
         hist, it, conv = [], 0, False
@@ -274,6 +278,14 @@ def run_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float = 3600,
         f.unlink(missing_ok=True)
     result = result or {"ok": False, "error": "Fluent exited without writing results (exit code %s)" % proc.returncode}
     result["wall_s"] = round(time.time() - t0, 1)
+    trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
+    if trn and result.get("ok"):
+        text = trn[-1].read_text(errors="replace")
+        for bad in ("floating point exception", "non-positive volume", "Divergence detected"):
+            if bad in text:
+                result["ok"] = False
+                result["error"] = "Fluent reported '%s' (see %s)" % (bad, trn[-1].name)
+                break
     if not result.get("ok"):
         trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
         if trn:
