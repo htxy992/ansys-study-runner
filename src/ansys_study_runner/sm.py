@@ -90,8 +90,8 @@ class SMConfig:
     cell_limit: int = 1_000_000
     doe_candidates: int = 10
     auto_batch: int = 3
-    ref: dict = field(default_factory=lambda: {"face_size": [0.06, 0.04], "normal_angle_deg": [0.5, 0.3],
-                                               "local_min_size": [1.5e-4, 1.0e-4], "yplus": 0.7,
+    ref: dict = field(default_factory=lambda: {"face_size": [0.06, 0.045], "normal_angle_deg": [0.4, 0.3],
+                                               "local_min_size": [1.0e-3, 1.0e-3], "yplus": 0.7,
                                                "inflation_growth": 1.18, "face_growth": 1.1,
                                                "wall_divisions": [0, 0], "bias": 10.0, "te_divisions": 16})
     space: list[Param] = field(default_factory=list)

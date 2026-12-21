@@ -62,7 +62,7 @@ def test_v9_candidate_and_family():
     keys = set(fam[0]) - {"face_size", "level"}
     assert all(all(f[k] == fam[0][k] for k in keys) for f in fam)
     refs = sm.reference_runs(c, "arc", 1.0)
-    assert len(refs) == 2 and refs[0]["ref_key"] == "arc" and refs[1]["normal_angle_deg"] == 0.3 and "ref_wall_divisions" not in refs[1]
+    assert len(refs) == 2 and refs[0]["ref_key"] == "arc" and refs[1]["normal_angle_deg"] == 0.3 and refs[1]["face_size"] == 0.045 and "ref_wall_divisions" not in refs[1]
 
 
 def _wall(cp_shift=0.0, yp=2.0, n=200):

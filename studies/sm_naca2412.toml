@@ -41,18 +41,21 @@ mono = 0.5
 band = 0.02              # per % of wall (x/c 0.01..0.99) outside y+ 1..5
 cells = 0.01             # per decade of cells of the selected mesh, x100
 
-[sm.ref]                 # reference meshes per geometry (not part of any family): same method, much finer
-face_size = [0.06, 0.04]
-normal_angle_deg = [0.5, 0.3]
-local_min_size = [1.5e-4, 1.0e-4]
+[sm.ref]                 # reference meshes per geometry (not part of any family): same method, much finer wall
+# Ansys Meshing 2026 R1 crashed with the semicircle TE + inflation below normal angle 0.3 deg or local
+# min size 1 mm (probes 2026-12-21), so the reference refines through the normal angle: 0.3 deg gives
+# 239 wall faces against 95-100 in V9.
+face_size = [0.06, 0.045]
+normal_angle_deg = [0.4, 0.3]
+local_min_size = [1.0e-3, 1.0e-3]
 face_growth = 1.1
 yplus = 0.7
 inflation_growth = 1.18
 wall_divisions = [0, 0]  # >0 adds hard biased wall divisions (mesher crashed with them + inflation in 2026 R1)
 
 [sm.space]
-normal_angle_deg = { kind = "log", low = 0.5, high = 12.0 }     # Capture Curvature Normal Angle [deg]
-local_min_size = { kind = "log", low = 2.0e-4, high = 3.0e-3 }  # Local Min Size [m]
+normal_angle_deg = { kind = "log", low = 0.3, high = 12.0 }     # Capture Curvature Normal Angle [deg]
+local_min_size = { kind = "log", low = 5.0e-4, high = 3.0e-3 }  # Local Min Size [m]; arc TE crashes below ~1 mm
 face_growth = { kind = "float", low = 1.05, high = 1.2 }        # Face Sizing growth rate
 te_closure = ["arc", "ellipse", "bezier"]
 te_ext = [1.0, 2.0, 4.0]                                        # ellipse/bezier length in half gaps

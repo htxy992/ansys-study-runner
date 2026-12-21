@@ -116,8 +116,9 @@ Angle, Local Min Size, sizing growth rate, trailing-edge closure (semicircle as 
 G1 Bezier) and the Inflation design (design y+ at the V9 pilot wall shear, growth rate).
 
 A candidate is one such set; its whole P4 family is solved. Each geometry also gets two reference
-meshes (not part of any family): the same method, but normal angle 0.5/0.3 deg, local min size
-0.15/0.1 mm, P4 0.06/0.04 m and y+ below 1; the change between the two shows how converged the
+meshes (not part of any family): the same method, but normal angle 0.4/0.3 deg, P4 0.06/0.045 m and
+y+ below 1 (0.3 deg gives about 240 wall faces against 95-100 in V9; Ansys Meshing 2026 R1 crashed
+with the semicircle trailing edge below 0.3 deg or below 1 mm local min size); the change between the two shows how converged the
 reference itself is. The score of a candidate is
 `|CD error %| + 0.5 |CL error %|` of its selected mesh against that reference, plus penalties for
 non-monotonic drag along the family, wall outside the y+ band 1..5 and cell count. Agreement with
