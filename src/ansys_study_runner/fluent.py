@@ -71,8 +71,7 @@ try:
     rd = st.solution.report_definitions
     zones = list(st.setup.cell_zone_conditions.fluid.get_object_names())
     rd.volume["oq"] = {"report_type": "volume-min", "field": "orthogonal-quality", "cell_zones": zones}
-    q = compute(["oq"])
-    res["min_orth_quality"] = q.get("oq")
+    rd.volume["ncells"] = {"report_type": "volume-sum", "field": "cell-element-type", "cell_zones": zones}
 
     vis = st.setup.models.viscous
     if P["turbulence_model"] == "spalart-allmaras":
@@ -129,6 +128,9 @@ try:
         if not initialized:
             st.solution.initialization.hybrid_initialize()
             initialized = True
+            q = compute(["oq"])
+            res["min_orth_quality"] = q.get("oq")
+            soft("cell count", lambda: res.__setitem__("cells_fluent", compute(["ncells"]).get("ncells")))
         t0 = time.time()
         hist, it, conv = [], 0, False
         while it < P["max_iterations"]:
