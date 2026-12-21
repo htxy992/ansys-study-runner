@@ -1,0 +1,61 @@
+# SM mode: search for better brief-conform mesh settings for the Systems Modelling NACA 2412
+# LAB project (UPC, T12/T13). Everything the brief prescribes is built into the SM pipeline
+# (geometry, C-domain, flow, solver = project V9 setup, Quadrilateral Dominant + All Quad,
+# one Face Sizing with Capture Curvature, Inflation, the P4 family at 6 deg, the declared M2 rule).
+# Only the settings the brief leaves to the team are searched; see src/ansys_study_runner/sm.py.
+
+[study]
+name = "sm-naca2412-search"
+kind = "sm"
+description = "Brief-conform fixed mesh settings for the SM NACA 2412 project (curvature, growth, TE closure, inflation)"
+seed = 7
+
+[solver]
+processes = 4            # Ansys Student: 4-way parallel
+timeout_min = 90
+
+[sm]
+levels = [0.5, 0.35, 0.25, 0.18, 0.12, 0.09, 0.07, 0.05]   # P4 family [m], as in V9
+aoa = 6.0
+velocity = 43.84
+density = 1.225
+viscosity = 1.79e-5
+turbulent_intensity = 0.01
+turbulent_viscosity_ratio = 10.0
+tau_design = 19.2        # Pa: upper-surface peak wall shear of the V9 pilot (M1 redesign)
+min_iterations = 1000
+max_iterations = 2000
+window = 500             # brief: stable over the final 500 iterations
+tol_cl = 1.0e-4          # absolute range and drift of CL over the window
+tol_cd = 2.0e-5
+tol_monitor = 1.0e-3     # relative range of the outlet u, v, k, omega
+tol_mdot = 1.0e-4        # kg/s, range of the net mass flow
+timeout_min = 90
+doe_candidates = 10      # LHS candidates queued by init (plus the V9 baseline)
+auto_batch = 3           # idle workers ask Optuna for this many new candidates
+
+[sm.weights]             # score = |CD err %| + 0.5 |CL err %| + 0.5 non-monotonic CD % + ...
+cd = 1.0
+cl = 0.5
+mono = 0.5
+band = 0.02              # per % of wall (x/c 0.01..0.99) outside y+ 1..5
+cells = 0.01             # per decade of cells of the selected mesh, x100
+
+[sm.ref]                 # reference meshes (not part of any family): fine biased wall divisions
+wall_divisions = [300, 450]
+face_size = [0.08, 0.05]
+bias = 10.0
+te_divisions = 16
+yplus = 0.5
+inflation_growth = 1.15
+normal_angle_deg = 1.0
+local_min_size = 2.0e-4
+
+[sm.space]
+normal_angle_deg = { kind = "log", low = 0.5, high = 12.0 }     # Capture Curvature Normal Angle [deg]
+local_min_size = { kind = "log", low = 2.0e-4, high = 3.0e-3 }  # Local Min Size [m]
+face_growth = { kind = "float", low = 1.05, high = 1.2 }        # Face Sizing growth rate
+te_closure = ["arc", "ellipse", "bezier"]
+te_ext = [1.0, 2.0, 4.0]                                        # ellipse/bezier length in half gaps
+yplus_design = { kind = "float", low = 1.0, high = 3.0 }        # h1 = 2 y+ nu / u_tau(19.2 Pa)
+inflation_growth = { kind = "float", low = 1.08, high = 1.2 }

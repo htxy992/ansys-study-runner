@@ -18,6 +18,7 @@ from .fluent import detect_gpu, run_fluent
 from .geometry import DomainSpec, build_domain
 from .naca import AirfoilSpec
 from .store import Supabase
+from . import sm as smmod
 
 log = logging.getLogger("ansys_study_runner")
 
@@ -73,6 +74,7 @@ class Worker:
             raise SystemExit(f"Study '{study_name}' not found in Supabase; run 'ansys-study init' first.")
         self.study_row = rows[0]
         self.study: Study = study_from_dict(self.study_row["config"])
+        self.is_sm = smmod.is_sm(self.study.raw)
         self.device = device or self.study.solver.device
         if self.device == "gpu" and self.study.solver.mode != "slab":
             raise SystemExit('device "gpu" needs a study with mode = "slab"')
@@ -107,6 +109,15 @@ class Worker:
                     last_requeue = time.time()
                 self.sb.flush()
                 run = self.claim()
+                if not run and self.is_sm:
+                    try:
+                        n = smmod.refill(self)
+                    except Exception as e:
+                        log.warning("refill failed: %s", e)
+                        n = 0
+                    if n:
+                        log.info("queued %s runs for new candidates", n)
+                        continue
                 if not run:
                     if exit_when_empty:
                         log.info("queue empty, stopping")
@@ -123,7 +134,7 @@ class Worker:
 
     def execute(self, run: dict) -> dict:
         idx = run["idx"]
-        params = self.study.params(run["params"])
+        params = dict(run["params"]) if getattr(self, "is_sm", False) else self.study.params(run["params"])
         rdir = self.workdir / "runs" / f"{idx:05d}"
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / "params.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
@@ -153,9 +164,17 @@ class Worker:
                             prefer="resolution=merge-duplicates,return=minimal")
         log.info("run %s %s in %.0f s: cl=%s cd=%s cells=%s", idx, patch.get("status"), patch["duration_s"],
                  patch.get("cl"), patch.get("cd"), patch.get("cells"))
+        if getattr(self, "is_sm", False) and run.get("id") != "local":
+            try:
+                self.sb.flush()
+                smmod.after_run(self, run)
+            except Exception as e:
+                log.warning("candidate update failed: %s", e)
         return patch
 
     def _pipeline(self, run: dict, params: dict, rdir: Path) -> dict:
+        if getattr(self, "is_sm", False):
+            return smmod.pipeline(self, run, params, rdir)
         st = self.study
         mode = st.solver.mode
         flow = st.flow

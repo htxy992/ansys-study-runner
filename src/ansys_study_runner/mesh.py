@@ -180,15 +180,18 @@ class WorkbenchMesher:
         self._call("mcp_save_project", "save project", path=str(path), overwrite=True)
         self._ready, self._mode = True, mode
 
-    def mesh(self, step_path: Path, info: dict, params: dict, out_msh: Path, mode: str = "2d") -> dict:
-        """Mesh the 2D STEP; for mode "slab" also write the one-cell 3D extrusion (params["span"], metres)."""
+    def mesh(self, step_path: Path, info: dict, params: dict, out_msh: Path, mode: str = "2d",
+             script: str | None = None) -> dict:
+        """Mesh the 2D STEP; for mode "slab" also write the one-cell 3D extrusion (params["span"], metres).
+
+        script: Meshing script to run (default MESH_SCRIPT; SM mode passes the brief-conform one)."""
         self.setup("2d")
         props = {"GeometryImportAnalysisType": "AnalysisType_2D"}
         self._call("mcp_import_geometry", "import geometry", system=SYSTEM, path=str(step_path), properties=props)
         args = dict(params)
         args["edges"] = info["edges"]
         t0 = time.time()
-        stats = self.manager.run_mech(MESH_SCRIPT, args, system=SYSTEM, component="Mesh", label="mesh")
+        stats = self.manager.run_mech(script or MESH_SCRIPT, args, system=SYSTEM, component="Mesh", label="mesh")
         if isinstance(stats, dict):
             stats.pop("_stdout", None)
         if not stats.get("elements"):

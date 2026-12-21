@@ -235,6 +235,12 @@ def launch_args(exe: str, journal: Path, mode: str, device: str, processes: int,
 
 def run_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float = 3600, exe: str | None = None) -> dict:
     """Run one case; returns the journal's result dict plus timing and the transcript tail on failure."""
+    return run_journal(mesh, workdir, JOURNAL, params, timeout_s=timeout_s, exe=exe)
+
+
+def run_journal(mesh: Path, workdir: Path, template: str, params: dict, timeout_s: float = 3600,
+                exe: str | None = None) -> dict:
+    """Run a journal template (with __PARAMS__) in a separate Fluent process; see run_fluent."""
     workdir = Path(workdir)
     workdir.mkdir(parents=True, exist_ok=True)
     out = workdir / "fluent_result.json"
@@ -243,7 +249,7 @@ def run_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float = 3600,
     p["mesh"] = str(Path(mesh).resolve()).replace("\\", "/")
     p["out"] = str(out.resolve()).replace("\\", "/")
     journal = workdir / "run_fluent.py"
-    journal.write_text(JOURNAL.replace("__PARAMS__", json.dumps(p)), encoding="utf-8")
+    journal.write_text(template.replace("__PARAMS__", json.dumps(p)), encoding="utf-8")
     args = launch_args(find_fluent(exe), journal, p["mode"], p.get("device", "cpu"), p.get("processes", 4),
                        p.get("precision", "double"), p.get("gpu_ids"))
     log.info("Fluent: %s", " ".join(args[1:]))

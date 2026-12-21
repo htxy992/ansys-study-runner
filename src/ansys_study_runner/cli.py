@@ -8,6 +8,13 @@
   ansys-study status NAME                   progress and best designs
   ansys-study enqueue NAME --optimise 20 | --polar 5 | --refine IDX | --doe 30
   ansys-study reference NAME                Richardson/GCI reference from the refinement runs
+
+SM mode (study kind = "sm", e.g. studies/sm_naca2412.toml): brief-conform search for the fixed
+mesh settings of the Systems Modelling project; see README "SM mode".
+  ansys-study init studies/sm_naca2412.toml    V9 baseline + LHS candidates (+ reference meshes)
+  ansys-study try studies/sm_naca2412.toml --set face_size=0.5 [normal_angle_deg=4 ...]
+  ansys-study status NAME                      candidates ranked by score
+  ansys-study enqueue NAME --optimise 3        Optuna candidates (workers also do this when idle)
 """
 
 from __future__ import annotations
@@ -28,6 +35,7 @@ from .geometry import DomainSpec, build_domain
 from .naca import AirfoilSpec
 from .sampling import doe, gci, optimise_batch, ranking, refinement
 from .store import Supabase, SupabaseError, load_env
+from . import sm as smmod
 
 log = logging.getLogger("ansys_study_runner")
 
@@ -92,16 +100,45 @@ class _LocalSB:
         return None
 
 
+def _sm_try_params(study, sets: list[str]) -> dict:
+    cfg = smmod.sm_config(study.raw)
+    cand = dict(smmod.V9)
+    face_size, level = cfg.levels[0], 0
+    for kv in sets:
+        k, v = kv.split("=", 1)
+        v = _coerce(v)
+        if k == "face_size":
+            face_size = float(v)
+        elif k == "reference":
+            level = int(v)
+        elif k in smmod.SM_DEFAULTS or k in smmod.V9:
+            cand[k] = v
+        else:
+            raise SystemExit(f"unknown SM parameter {k}")
+    if any(kv.startswith("reference=") for kv in sets):
+        m = smmod.candidate_mesh(cfg, cand)
+        return smmod.reference_runs(cfg, m["te_closure"], m["te_ext"])[level]
+    if any(kv.split("=")[0] in ("yplus_design", "stack") for kv in sets):
+        cand.pop("h1", None)
+        cand.pop("layers", None)
+    run = smmod.family_runs(cfg, 0, cand)[0]
+    run["face_size"] = face_size
+    return run
+
+
 def cmd_try(args) -> int:
     from .runner import Worker
     study = load_study(args.study)
     values = {}
-    for kv in args.set or []:
+    if smmod.is_sm(study.raw):
+        values = _sm_try_params(study, args.set or [])
+    for kv in ([] if smmod.is_sm(study.raw) else (args.set or [])):
         k, v = kv.split("=", 1)
         if k not in DEFAULTS:
             raise SystemExit(f"unknown parameter {k}")
         values[k] = _coerce(v)
     w = Worker.__new__(Worker)
+    w.is_sm = smmod.is_sm(study.raw)
     w.study_name, w.study = study.name, study
     w.workdir = _workdir(args) / study.name / "try"
     w.sb, w.mesher, w.name = _LocalSB(), None, "local"
@@ -137,6 +174,15 @@ def cmd_init(args) -> int:
     if have and not args.force:
         print("runs already queued; use 'enqueue' to add more (or --force to add the DOE again)")
         return 0
+    if smmod.is_sm(study.raw):
+        cfg = smmod.sm_config(study.raw)
+        runs = sb.select("runs", study_id=f"eq.{row['id']}", order="idx.asc", limit="100000")
+        n = smmod.queue_candidates(sb, row, cfg, [dict(smmod.V9)], "baseline", runs)
+        runs = sb.select("runs", study_id=f"eq.{row['id']}", order="idx.asc", limit="100000")
+        n += smmod.queue_candidates(sb, row, cfg, smmod.lhs_candidates(cfg, args.doe or cfg.doe_candidates, study.seed),
+                                    "doe", runs)
+        print(f"queued {n} runs (V9 baseline, {args.doe or cfg.doe_candidates} LHS candidates, reference meshes)")
+        return 0
     n = 0
     if not args.no_refine:
         base = study.params({})
@@ -155,9 +201,54 @@ def _study_and_runs(sb: Supabase, name: str):
     return rows[0], runs
 
 
+def _sm_status(sb, srow, runs, top: int) -> None:
+    cfg = smmod.sm_config(srow["config"])
+    cands = sb.select("candidates", study_id=f"eq.{srow['id']}", order="idx.asc", limit="10000")
+    if not cands:
+        print("no candidates yet")
+        return
+    by = {}
+    for c in cands:
+        by[c["status"]] = by.get(c["status"], 0) + 1
+    print("candidates: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+    refs = sorted({r["params"]["ref_key"] for r in runs if r["params"].get("kind") == "reference"})
+    for k in refs:
+        rv = smmod.reference_value(runs, k)
+        if rv:
+            print(f"  reference {k:<14} cl={rv['cl']:.5f} cd={rv['cd']:.6f} cells={rv['cells']}"
+                  + (f"  (last refinement dCD {rv['dcd_pct']:+.2f} %)" if "dcd_pct" in rv else ""))
+    done = sorted([c for c in cands if c.get("score") is not None], key=lambda c: c["score"])
+    base = next((c for c in cands if c["phase"] == "baseline"), None)
+    rows = done[:top] + ([base] if base and base not in done[:top] else [])
+    if rows:
+        print(f"\n{'#':>4} {'score':>7} {'angle':>6} {'minsz':>7} {'grow':>5} {'TE':<10} {'h1um':>5} {'N':>3} {'r':>5}"
+              f" {'P4sel':>6} {'cells':>7} {'CDerr%':>7} {'CLerr%':>7} {'nonmono%':>8} {'y+band':>6}")
+    for c in rows:
+        m, q, mm = c.get("metrics") or {}, c["params"], c["params"]["_mesh"]
+        te = mm["te_closure"] + ("" if mm["te_closure"] == "arc" else "-%g" % mm["te_ext"])
+        sc = "%.3f" % c["score"] if c.get("score") is not None else c["status"]
+        print(f"{c['idx']:>4} {sc:>7} {mm['normal_angle_deg']:>6.2f} {mm['local_min_size'] * 1e3:>6.2f}m {mm['face_growth']:>5.2f}"
+              f" {te:<10} {mm['h1'] * 1e6:>5.1f} {mm['layers']:>3} {mm['inflation_growth']:>5.2f}"
+              f" {m.get('selected_face_size') or '-':>6} {m.get('cells_sel') or '-':>7}"
+              f" {m.get('cd_err_sel_pct', float('nan')):>7.2f} {m.get('cl_err_sel_pct', float('nan')):>7.2f}"
+              f" {100 * m.get('cd_nonmono', float('nan')):>8.2f} {m.get('frac_in_band_sel', float('nan')):>6.2f}"
+              + ("  <- V9" if c["phase"] == "baseline" else ""))
+
+
 def cmd_status(args) -> int:
     sb = Supabase()
     srow, runs = _study_and_runs(sb, args.name)
+    if smmod.is_sm(srow["config"]):
+        by = {}
+        for r in runs:
+            by[r["status"]] = by.get(r["status"], 0) + 1
+        print(f"{args.name}: runs " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
+        if args.rescore:
+            cfg = smmod.sm_config(srow["config"])
+            for c in sb.select("candidates", study_id=f"eq.{srow['id']}", order="idx.asc", limit="10000"):
+                smmod.evaluate_candidate(sb, srow["id"], c, runs, cfg)
+        _sm_status(sb, srow, runs, args.top)
+        return 0
     by = {}
     for r in runs:
         by[r["status"]] = by.get(r["status"], 0) + 1
@@ -204,6 +295,19 @@ def cmd_enqueue(args) -> int:
     srow, runs = _study_and_runs(sb, args.name)
     study = study_from_dict(srow["config"])
     device = args.device or "any"
+    if smmod.is_sm(srow["config"]):
+        cfg = smmod.sm_config(srow["config"])
+        cands = sb.select("candidates", study_id=f"eq.{srow['id']}", order="idx.asc", limit="10000")
+        if args.optimise:
+            new = smmod.optimise_candidates(cfg, cands, args.optimise, seed=len(cands))
+            phase = "opt"
+        elif args.doe:
+            new = smmod.lhs_candidates(cfg, args.doe, seed=int(time.time()) % 100000)
+            phase = "doe"
+        else:
+            raise SystemExit("SM study: use --optimise N or --doe N")
+        print(f"queued {smmod.queue_candidates(sb, srow, cfg, new, phase, runs)} runs")
+        return 0
     if args.doe:
         n = _queue(sb, srow["id"], doe(study, args.doe, seed=int(time.time())), "doe", device)
     elif args.optimise:
@@ -284,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("status")
     s.add_argument("name")
     s.add_argument("--top", type=int, default=10)
+    s.add_argument("--rescore", action="store_true", help="SM: re-evaluate every candidate first")
     s.set_defaults(fn=cmd_status)
 
     e = sub.add_parser("enqueue")
