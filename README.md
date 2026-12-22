@@ -129,7 +129,8 @@ A candidate is one such set; its whole P4 family is solved. Every shape also get
 meshes from an independent mesher (`refmesh.py`: structured wall layer plus gmsh triangles, 600 and
 1000 wall faces, refined wake). They are never part of a family. The score of a candidate is the CD
 error plus half the CL error against that reference, each averaged between the selected mesh and the
-whole family, plus penalties for non-monotonic drag, wall outside the y+ band 1..5, cell count, bad
+whole family, plus penalties for mesh pairs that miss the declared
+M2 rule, non-monotonic drag, wall outside the y+ band 1..5, cell count, bad
 cells and P4 levels that fail. Agreement with the wind tunnel or XFOIL is deliberately not in the
 score.
 
@@ -147,6 +148,10 @@ Trial meshes with random settings (P4 0.18 m, all four shapes): with a Local Min
 more 19 of 19 were sound (max skewness 0.61 to 0.77), below that only 1 of 7. Ansys Meshing 2026 R1
 crashed there or produced degenerate cells, which then crashed Fluent. The search therefore starts at
 0.85 mm, and meshes with a skewness above 0.98 are skipped.
+
+The whole V9 family (P4 0.5 ... 0.05 m), meshed again by the runner, gives CD 0.01323 ... 0.01363 with
+jumps of 1.1 to 1.7 % between neighbours, so no three consecutive meshes pass the declared 1 % drag
+rule. Such a family is not discarded; it gets a penalty, so the optimiser can still learn from it.
 
 So the solver setup is identical to V9, the same settings can give 3 % different CD from one mesh to
 the next (why the whole family is scored), and the offset between Ansys Meshing and the reference

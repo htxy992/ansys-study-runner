@@ -20,6 +20,7 @@ to select a mesh, and scores the family against the mesh-converged result of the
     so a single good mesh may be luck; a good family is not,
   - whether drag converges monotonically along the family,
   - how much of the wall lies in the brief's y+ band 1..5,
+  - how many neighbouring meshes pass the declared rule, and whether a mesh can be selected at all,
   - cells and skewness of the selected mesh, and P4 levels that failed or did not converge.
 Agreement with the wind tunnel or XFOIL is deliberately NOT part of the score: tuning the mesh
 towards the validation data would make the later comparison meaningless.
@@ -97,12 +98,13 @@ class SMConfig:
     cell_limit: int = 1_000_000
     doe_candidates: int = 40
     auto_batch: int = 3
-    max_candidates: int = 250      # afterwards the best ones are confirmed with slightly changed settings
+    max_candidates: int = 400      # afterwards the best ones are confirmed with slightly changed settings
     confirm_top: int = 5
     ref: dict = field(default_factory=lambda: {"levels": [1, 2]})
     space: list[Param] = field(default_factory=list)
     weights: dict = field(default_factory=lambda: {"cd": 1.0, "cl": 0.5, "mono": 0.5, "band": 0.02, "cells": 0.01,
-                                                   "skew": 50.0, "bad_level": 0.5})
+                                                   "skew": 50.0, "bad_level": 0.5,
+                                                   "pairs": 2.0, "no_selection": 3.0})
 
 
 def sm_config(raw: dict) -> SMConfig:
@@ -314,6 +316,12 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
         m["frac_in_band_sel"] = 0.5 * (w["yplus_upper"]["frac_in_band"] + w["yplus_lower"]["frac_in_band"])
         m["yplus_max_sel"] = max(w["yplus_upper"]["max"], w["yplus_lower"]["max"])
         m["max_skewness_sel"] = s.get("max_skewness")
+    m["pairs_pass_frac"] = sum(p["passes"] for p in pairs) / len(pairs)
+    # What the score looks at: the selected mesh, or the finest one when no mesh passes the rule.
+    rep = levels[sel] if sel is not None else levels[-1]
+    m["rep"] = {"cells": rep["cells"], "max_skewness": rep.get("max_skewness") or 0.0,
+                "frac_in_band": 0.5 * sum(rep["wall"]["yplus_" + s]["frac_in_band"] for s in ("upper", "lower")),
+                "yplus_max": max(rep["wall"]["yplus_" + s]["max"] for s in ("upper", "lower"))}
     fin = levels[-1]
     m["cd_fin"], m["cl_fin"] = fin["cd"], fin["cl"]
     if ref:
@@ -331,21 +339,25 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
 
 
 def family_score(m: dict, weights: dict | None = None) -> float:
-    """Lower is better. inf: no reference, fewer than five converged meshes, or no mesh passes the rule."""
+    """Lower is better, roughly in per cent. inf: no reference or fewer than five converged meshes.
+
+    A family in which no mesh passes the declared rule still gets a score (family error plus a
+    penalty), otherwise the optimiser could not tell a near miss from a hopeless setting.
+    """
     w = {**SMConfig().weights, **(weights or {})}
-    if m.get("selected") is None or "cd_err_sel_pct" not in m or m["n_converged"] < MIN_LEVELS:
+    if "cd_err_mean_pct" not in m or "rep" not in m or m["n_converged"] < MIN_LEVELS:
         return float("inf")
-    s = w["cd"] * 0.5 * (abs(m["cd_err_sel_pct"]) + m["cd_err_mean_pct"])
-    s += w["cl"] * 0.5 * (abs(m["cl_err_sel_pct"]) + m["cl_err_mean_pct"])
+    chosen = m.get("selected") is not None
+    cd_sel = abs(m["cd_err_sel_pct"]) if chosen else m["cd_err_mean_pct"]
+    cl_sel = abs(m["cl_err_sel_pct"]) if chosen else m["cl_err_mean_pct"]
+    s = w["cd"] * 0.5 * (cd_sel + m["cd_err_mean_pct"]) + w["cl"] * 0.5 * (cl_sel + m["cl_err_mean_pct"])
+    s += w["pairs"] * (1.0 - m["pairs_pass_frac"]) + (0.0 if chosen else w["no_selection"])
     s += w["bad_level"] * (len(m.get("failed_levels") or []) + m["n_levels"] - m["n_converged"])
     s += w["mono"] * 100.0 * m["cd_nonmono"]
-    s += w["band"] * 100.0 * (1.0 - m["frac_in_band_sel"])
-    if m["yplus_max_sel"] > 5.0:
-        s += 2.0 * (m["yplus_max_sel"] - 5.0)
-    s += w["cells"] * 100.0 * math.log10(max(m["cells_sel"], 1) / 1e4)
-    skew = m.get("max_skewness_sel") or 0.0
-    if skew > 0.9:                       # degenerate cells (Ansys: > 0.95 unacceptable for CFD)
-        s += w["skew"] * (skew - 0.9)
+    r = m["rep"]
+    s += w["band"] * 100.0 * (1.0 - r["frac_in_band"]) + 2.0 * max(0.0, r["yplus_max"] - 5.0)
+    s += w["cells"] * 100.0 * math.log10(max(r["cells"], 1) / 1e4)
+    s += w["skew"] * max(0.0, r["max_skewness"] - 0.9)       # Ansys: > 0.95 is unacceptable for CFD
     return float(s)
 
 
@@ -566,7 +578,7 @@ def optimise_candidates(cfg: SMConfig, cands: list[dict], n: int, seed: int) -> 
 
 def confirm_candidates(cands: list[dict], top: int) -> list[dict]:
     """The best candidates again with settings changed by a few per cent: a real optimum survives that."""
-    best = sorted([c for c in cands if c.get("score") is not None and c["phase"] != "baseline"], key=lambda c: c["score"])
+    best = sorted([c for c in cands if c.get("score") is not None and c["phase"] != "baseline"], key=lambda c: c["score"])          # a family without a passing mesh carries a penalty of 3 and more
     out = []
     for c in best[:top]:
         base = {k: v for k, v in c["params"].items() if k != "_mesh"}

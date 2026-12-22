@@ -33,7 +33,7 @@ tol_mdot = 1.0e-4        # kg/s, range of the net mass flow
 timeout_min = 90
 doe_candidates = 40      # LHS candidates queued by init (plus the V9 baseline)
 auto_batch = 3           # idle workers ask Optuna for this many new candidates
-max_candidates = 250     # about 20 days on one PC; then the best 5 are confirmed with +-4 % settings
+max_candidates = 400     # about 20 days on one PC (50-70 min each); then the best 5 are confirmed
 confirm_top = 5
 
 [sm.weights]             # score in "per cent": see family_score in sm.py
@@ -43,6 +43,8 @@ mono = 0.5               # non-monotonic CD along the family, %
 band = 0.02              # per % of wall (x/c 0.01..0.99) outside y+ 1..5
 cells = 0.01             # x100 per decade of cells of the selected mesh
 skew = 50.0              # per unit of max skewness above 0.9
+pairs = 2.0              # x share of neighbouring mesh pairs that miss the declared M2 rule
+no_selection = 3.0       # no mesh passes the declared rule
 bad_level = 0.5          # per P4 level that failed or did not converge
 
 [sm.ref]                 # independent reference meshes per geometry (refmesh.py), never part of a family

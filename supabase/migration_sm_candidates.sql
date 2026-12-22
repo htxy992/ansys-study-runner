@@ -39,6 +39,7 @@ select s.name as study, c.idx, c.phase, c.status, c.score,
        (c.metrics->>'cd_nonmono')::real * 100 as cd_nonmono_pct,
        (c.metrics->>'frac_in_band_sel')::real as yplus_in_band,
        (c.metrics->>'n_converged')::int as meshes_converged,
+       (c.metrics->>'pairs_pass_frac')::real as pairs_passing,
        c.params->>'confirms' as confirms,
        c.updated_at
 from public.candidates c

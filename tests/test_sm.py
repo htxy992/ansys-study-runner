@@ -256,3 +256,13 @@ def test_newest_mesh_file_is_taken(tmp_path):
         exec(MSH_PATH_CODE, g)
         return g["_mcp_result"]
     assert find(50)["path"].endswith("FFF.1.msh") and not find(250)["exists"]
+
+
+def test_family_without_a_passing_mesh_still_gets_a_score():
+    ref = {"cl": 0.8591, "cd": 0.01281, "cells": 200000}
+    cd = [0.013502, 0.013354, 0.013530, 0.013458, 0.013633, 0.013607, 0.013380, 0.013230]     # V9, 2026-12-22
+    v9 = [_level(7600 * 2**i, 0.85, x) for i, x in enumerate(cd)]
+    good = [_level(7600 * 2**i, 0.85, 0.0132 - 1e-5 * i) for i in range(8)]
+    m = sm.family_metrics(v9, ref)
+    assert m["selected"] is None and math.isfinite(sm.family_score(m))
+    assert sm.family_score(sm.family_metrics(good, ref)) + 3 < sm.family_score(m)
