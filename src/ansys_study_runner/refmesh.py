@@ -102,7 +102,7 @@ def _outer_triangles(dom, loop: np.ndarray, lv: dict, aoa: float):
         if x > 1.0:
             ds = x - 1.0
             off = max(0.0, abs(y - slope * ds) - (0.04 + 0.05 * ds))
-            s = min(s, lv["wake"] + 0.02 * ds + g * off)
+            s = min(s, lv["wake"] + lv.get("wake_growth", 0.02) * ds + g * off)
         return float(min(s, lv["far"]))
 
     gmsh.initialize(["", "-v", "2"], interruptible=False)
