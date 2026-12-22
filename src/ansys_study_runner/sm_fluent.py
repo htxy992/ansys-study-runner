@@ -244,24 +244,38 @@ def residual_window(transcript: str, window: int) -> dict:
     return out
 
 
-def run_sm_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float, exe: str | None = None) -> dict:
-    """Run one SM case with the generic process handling of fluent.run_fluent."""
+def residuals_stable(res: dict) -> bool:
+    """Brief: all scaled residuals stable over the final window, so neither rising nor still falling.
+    Noise near machine precision does not count."""
+    return not any(abs(v["drift"]) > 0.5 and v["max"] > 1e-5 for v in res.values())
+
+
+def _solve(mesh: Path, workdir: Path, p: dict, timeout_s: float, exe: str | None) -> dict:
     from . import fluent as fl
 
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
-    p = dict(params)
-    p["report_file"] = str((workdir / "rfile.out").resolve()).replace("\\", "/")
-    p["wall_file"] = str((workdir / "wall.csv").resolve()).replace("\\", "/")
     for f in (workdir / "rfile.out", workdir / "wall.csv"):
         f.unlink(missing_ok=True)
     res = fl.run_journal(mesh, workdir, SM_JOURNAL, p, timeout_s=timeout_s, exe=exe)
     trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
     if trn:
         res["residuals"] = residual_window(trn[-1].read_text(errors="replace"), int(p["window"]))
-        # a residual that grows again; noise near machine precision does not count
-        if any(v["drift"] > 0.5 and v["max"] > 1e-5 for v in res["residuals"].values()):
-            res["converged"] = False
+    res["residuals_stable"] = residuals_stable(res.get("residuals") or {})
+    return res
+
+
+def run_sm_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float, exe: str | None = None) -> dict:
+    """Run one SM case with the generic process handling of fluent.run_fluent."""
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    p = dict(params)
+    p["report_file"] = str((workdir / "rfile.out").resolve()).replace("\\", "/")
+    p["wall_file"] = str((workdir / "wall.csv").resolve()).replace("\\", "/")
+    res = _solve(mesh, workdir, p, timeout_s, exe)
+    if res.get("converged") and not res["residuals_stable"] and int(p["min_iterations"]) < int(p["max_iterations"]):
+        # monitors are stable but a residual still moves: judge it again at the iteration limit
+        res = _solve(mesh, workdir, {**p, "min_iterations": p["max_iterations"]}, timeout_s, exe)
+    if not res.get("residuals_stable", True):
+        res["converged"] = False
     wall = workdir / "wall.csv"
     if res.get("ok") and wall.exists():
         res["wall"] = read_wall_csv(wall)

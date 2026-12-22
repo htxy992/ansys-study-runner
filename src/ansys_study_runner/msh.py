@@ -204,6 +204,46 @@ def read_msh(path: str | Path) -> Mesh2D:
 # extrusion
 
 
+def wall_layers(m: Mesh2D, wall: str = "airfoil", max_layers: int = 100) -> dict:
+    """What Ansys Meshing really built: cell types, first-layer height and inflation layers.
+
+    From every wall face the quadrilaterals are followed away from the wall until a triangle, the
+    domain boundary, a jump in height (ratio outside 0.8 ... 1.6) or `max_layers`.
+    """
+    loops = _cell_loops(m)
+    xy = m.nodes
+    n_tri = sum(len(loops[c]) == 3 for c in range(1, m.n_cells + 1))
+    zone = next(z for zid, z in m.face_zones.items() if m.zone_names.get(zid, ("", ""))[1] == wall)
+    faces = {}
+    for fz in m.face_zones.values():
+        for nodes, c0, c1 in zip(fz.nodes, fz.c0, fz.c1):
+            faces[frozenset((nodes[0], nodes[-1]))] = (c0, c1)
+    first, count, stack = [], [], []
+    for nodes, c0, c1 in zip(zone.nodes, zone.c0, zone.c1):
+        cell, e = c0 or c1, (nodes[0], nodes[-1])
+        t = xy[e[1] - 1] - xy[e[0] - 1]
+        n = np.array([-t[1], t[0]]) / np.hypot(*t)
+        prev, h = 0.5 * (xy[e[0] - 1] + xy[e[1] - 1]), []
+        while cell and len(loops[cell]) == 4 and len(h) < max_layers:
+            opp = tuple(v for v in loops[cell] if v not in e)
+            if len(opp) != 2:
+                break
+            mid = 0.5 * (xy[opp[0] - 1] + xy[opp[1] - 1])
+            d = abs(float((mid - prev) @ n))
+            if h and not 0.8 <= d / h[-1] <= 1.6:
+                break
+            h.append(d)
+            a, b = faces[frozenset(opp)]
+            cell, e, prev = (b if a == cell else a), opp, mid
+        first.append(h[0] if h else 0.0)
+        count.append(len(h))
+        stack.append(sum(h))
+    return {"cells": m.n_cells, "triangles": n_tri, "triangle_frac": n_tri / m.n_cells, "wall_faces": len(first),
+            "h1_min": min(first), "h1_median": float(np.median(first)), "h1_max": max(first),
+            "layers_min": min(count), "layers_median": float(np.median(count)),
+            "stack_min": min(stack), "stack_median": float(np.median(stack))}
+
+
 def _cell_loops(m: Mesh2D) -> list[list[int]]:
     """Node loop of every cell (1-based node ids), counter-clockwise."""
     adj: list[dict[int, list[int]]] = [dict() for _ in range(m.n_cells + 1)]

@@ -43,7 +43,7 @@ mono = 0.5               # non-monotonic CD along the family, %
 band = 0.02              # per % of wall (x/c 0.01..0.99) outside y+ 1..5
 cells = 0.01             # x100 per decade of cells of the selected mesh
 skew = 50.0              # per unit of max skewness above 0.9
-pairs = 2.0              # x share of neighbouring mesh pairs that miss the declared M2 rule
+pairs = 2.0              # x share of neighbouring mesh pairs that miss the declared M2 rule (change + iterative range)
 no_selection = 3.0       # no mesh passes the declared rule
 bad_level = 0.5          # per P4 level that failed or did not converge
 
@@ -60,5 +60,7 @@ te_ext = { kind = "float", low = 0.5, high = 4.0 }              # reach behind x
 te_n = { kind = "float", low = 1.5, high = 4.0 }                # superellipse: 1.5 pointed, 2 ellipse, 4 blunt
 te_asym = { kind = "float", low = -0.5, high = 0.5 }            # tip shifted down / up
 te_tilt = [0.0, 1.0]                                            # superellipse: horizontal / along the surfaces
-yplus_design = { kind = "float", low = 1.0, high = 4.8 }        # h1 = 2 y+ nu / u_tau(19.2 Pa)
+# h1 = 2 y+ nu / u_tau(19.2 Pa), the wall-shear peak. Brief: 1 <= y+ <= 5 on both surfaces. Below 2 most of
+# the lower surface stays under 1 (V9 pilot, 2.3: median 0.95); above 4.2 the 8 deg sweep point exceeds 5.
+yplus_design = { kind = "float", low = 2.0, high = 4.2 }
 inflation_growth = { kind = "float", low = 1.12, high = 1.25 }

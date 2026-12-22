@@ -266,3 +266,95 @@ def test_family_without_a_passing_mesh_still_gets_a_score():
     m = sm.family_metrics(v9, ref)
     assert m["selected"] is None and math.isfinite(sm.family_score(m))
     assert sm.family_score(sm.family_metrics(good, ref)) + 3 < sm.family_score(m)
+
+
+# --- points from the review against the brief, 2026-12-22 -------------------------------------
+
+
+def test_iterative_scatter_counts_against_the_tolerance():
+    def lv(cells, cd, rng):
+        return {**_level(cells, 0.85, cd), "range_cl": 1e-5, "range_cd": rng}
+    quiet = sm.pair_check(lv(7000, 0.01300, 2e-6), lv(9000, 0.013105, 2e-6))
+    noisy = sm.pair_check(lv(7000, 0.01300, 2e-5), lv(9000, 0.013105, 2e-5))
+    assert quiet["declared"] and quiet["passes"] and quiet["cd_resolved"]
+    assert noisy["declared"] and not noisy["passes"]                   # 0.80 % + 0.31 % > 1 %
+    same = sm.pair_check(lv(7000, 0.01300, 2e-5), lv(9000, 0.01301, 2e-5))
+    assert same["passes"] and not same["cd_resolved"]                  # bounded, but not attributable to the mesh
+
+
+def test_yplus_limit_leaves_room_for_8_degrees():
+    ref = {"cl": 0.85, "cd": 0.0130, "cells": 300000}
+    lv = [_level(7000 * 2**i, 0.85, 0.0130) for i in range(6)]
+    m = sm.family_metrics(lv, ref)
+    at = lambda y: sm.family_score({**m, "rep": {**m["rep"], "yplus_max": y}})
+    assert at(4.2) == pytest.approx(at(2.0)) and at(4.6) > at(4.2)
+    cfg = sm.sm_config(load_study(Path(__file__).parents[1] / "studies" / "sm_naca2412.toml").raw)
+    hi = next(q.high for q in cfg.space if q.name == "yplus_design")
+    assert hi * sm.YPLUS_8DEG <= 5.0
+
+
+def _strip_mesh(path, layers=6, h1=1e-3, growth=1.2, nx=5, tri=False):
+    """Flat wall with quad layers (and one triangulated row on top) as a Fluent mesh file."""
+    y = [0.0]
+    for i in range(layers):
+        y.append(y[-1] + h1 * growth**i)
+    if tri:
+        y.append(y[-1] + 0.02)
+    xs = [0.01 * i for i in range(nx + 1)]
+    node = lambda i, j: j * (nx + 1) + i + 1
+    nodes = [(x, v) for v in y for x in xs]
+    cells = {}
+    n = 0
+    for j in range(len(y) - 1):
+        for i in range(nx):
+            q = [node(i, j), node(i + 1, j), node(i + 1, j + 1), node(i, j + 1)]
+            for loop in ([q[:3], [q[0], q[2], q[3]]] if tri and j == len(y) - 2 else [q]):
+                n += 1
+                cells[n] = loop
+    edges = {}
+    for c, loop in cells.items():
+        for a, b in zip(loop, loop[1:] + loop[:1]):
+            edges.setdefault(frozenset((a, b)), []).append(((a, b), c))
+    inner = [(e[0][0], e[0][1], e[1][1]) for e in edges.values() if len(e) == 2]
+    wall = [(e[0][0], e[0][1], 0) for k, e in edges.items() if len(e) == 1 and max(k) <= nx + 1]
+    outer = [(e[0][0], e[0][1], 0) for k, e in edges.items() if len(e) == 1 and max(k) > nx + 1]
+    out = ["(2 2)", "(10 (0 1 %x 0 2))" % len(nodes), "(10 (1 1 %x 1 2)(" % len(nodes)]
+    out += ["%.9e %.9e" % v for v in nodes] + ["))", "(12 (0 1 %x 0))" % n, "(12 (2 1 %x 1 0))" % n]
+    out.append("(13 (0 1 %x 0))" % (len(inner) + len(wall) + len(outer)))
+    k = 1
+    for zid, bc, fs in ((3, 2, inner), (4, 3, wall), (5, 0xa, outer)):
+        out.append("(13 (%x %x %x %x 2)(" % (zid, k, k + len(fs) - 1, bc))
+        out += ["%x %x %x %x" % (a, b, c0, c1) for (a, b), c0, c1 in fs] + ["))"]
+        k += len(fs)
+    out += ["(45 (2 fluid fluid)())", "(45 (3 interior int)())", "(45 (4 wall airfoil)())", "(45 (5 velocity-inlet inlet)())"]
+    path.write_text("\n".join(out) + "\n")
+
+
+def test_mesh_audit_sees_layers_first_height_and_triangles(tmp_path):
+    f = tmp_path / "m.msh"
+    _strip_mesh(f)
+    a, why = sm.mesh_audit(f, {"layers": 6, "h1": 1e-3})
+    assert why is None and a["layers_median"] == 6 and a["triangles"] == 0 and a["wall_faces"] == 5
+    assert a["h1_median"] == pytest.approx(1e-3) and a["stack_median"] == pytest.approx(1e-3 * (1.2**6 - 1) / 0.2)
+    assert "of 9 inflation layers" in sm.mesh_audit(f, {"layers": 9, "h1": 1e-3})[1]
+    assert "first layer" in sm.mesh_audit(f, {"layers": 6, "h1": 2e-3})[1]
+    _strip_mesh(f, tri=True)
+    a, why = sm.mesh_audit(f, {"layers": 6, "h1": 1e-3})
+    assert a["triangles"] == 10 and "triangles" in why
+    assert sm.mesh_audit(f, {"kind": "reference"})[1] is None
+
+
+def test_residuals_must_be_stable_in_both_directions(monkeypatch, tmp_path):
+    from ansys_study_runner import sm_fluent as sf
+    flat = {"continuity": {"drift": 0.02, "max": 7e-3}, "k": {"drift": 3.0, "max": 1e-9}}
+    falling = {"continuity": {"drift": -0.8, "max": 7e-3}}
+    assert sf.residuals_stable(flat) and not sf.residuals_stable(falling)
+    seen = []
+
+    def fake(mesh, workdir, p, timeout_s, exe):
+        seen.append(p["min_iterations"])
+        r = falling if p["min_iterations"] < 2000 else flat
+        return {"ok": True, "converged": True, "residuals": r, "residuals_stable": sf.residuals_stable(r)}
+    monkeypatch.setattr(sf, "_solve", fake)
+    res = sf.run_sm_fluent(tmp_path / "m.msh", tmp_path, {"min_iterations": 1000, "max_iterations": 2000}, 10)
+    assert seen == [1000, 2000] and res["converged"]

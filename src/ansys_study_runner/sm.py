@@ -19,8 +19,9 @@ to select a mesh, and scores the family against the mesh-converged result of the
     with the same settings can differ by 3 % in CD (V9 DP0 rebuilt: 7602 instead of 7448 cells),
     so a single good mesh may be luck; a good family is not,
   - whether drag converges monotonically along the family,
-  - how much of the wall lies in the brief's y+ band 1..5,
-  - how many neighbouring meshes pass the declared rule, and whether a mesh can be selected at all,
+  - how much of the wall lies in the brief's y+ band 1..5 (and that 8 deg would not leave it),
+  - how many neighbouring meshes pass the declared rule, iterative scatter included, and whether a
+    mesh can be selected at all,
   - cells and skewness of the selected mesh, and P4 levels that failed or did not converge.
 Agreement with the wind tunnel or XFOIL is deliberately NOT part of the score: tuning the mesh
 towards the validation data would make the later comparison meaningless.
@@ -39,7 +40,7 @@ from typing import Any
 import numpy as np
 
 from .config import Param
-from .msh import read_msh
+from .msh import read_msh, wall_layers
 from .refmesh import LEVELS, build_reference
 from .sm_geometry import SMGeometry, build_sm_domain
 from .sm_mesh import SM_MESH_SCRIPT, layers_for_stack, stack_height
@@ -68,6 +69,8 @@ SM_DEFAULTS: dict[str, Any] = {
 CRITERIA = {"dcl_pct": 0.5, "dcd_pct": 1.0, "dcp_mid": 0.02, "dcp_le": 0.05, "dcpmin_pct": 2.0}
 CP_MID = [round(0.05 * i, 2) for i in range(1, 20)]                    # 0.05 ... 0.95
 MAX_SKEWNESS = 0.98
+MAX_TRIANGLES = 0.05                                                   # brief: "usable quadrilateral meshes"
+YPLUS_8DEG = 1.18                                                      # y+max(8 deg) / y+max(6 deg) on one mesh (V9 sweep: 1.17)
 MIN_LEVELS = 5                                                         # brief: at least five meshes
 CP_LE = [0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03]
 
@@ -226,13 +229,22 @@ def wall_post(wall: dict[str, list[float]]) -> dict:
     return out
 
 
-def mesh_counts(msh_path: Path) -> tuple[int | None, int]:
-    """(wall faces on the airfoil = chordwise wall resolution, cells) of a Fluent mesh file."""
-    m = read_msh(msh_path)
-    for zid, (_t, name) in m.zone_names.items():
-        if name == "airfoil" and zid in m.face_zones:
-            return len(m.face_zones[zid].nodes), m.n_cells
-    return None, m.n_cells
+def mesh_audit(msh_path: Path, p: dict) -> tuple[dict, str | None]:
+    """What the mesh file really holds, and why it is not a usable family mesh (None: it is).
+
+    The controls are read back from Mechanical, but the brief asks to check the generated cell types
+    and the layers that were built: Ansys Meshing may drop layers or fill up with triangles silently.
+    """
+    a = wall_layers(read_msh(msh_path), max_layers=int(p["layers"]) if p.get("layers") else 100)
+    if p.get("kind") == "reference":
+        return a, None
+    if a["triangle_frac"] > MAX_TRIANGLES:
+        return a, "%.1f %% triangles, not a quadrilateral mesh" % (100 * a["triangle_frac"])
+    if a["layers_median"] < int(p["layers"]) - 1:
+        return a, "only %g of %d inflation layers on half of the wall" % (a["layers_median"], int(p["layers"]))
+    if abs(a["h1_median"] / float(p["h1"]) - 1.0) > 0.1:
+        return a, "first layer %.1f um instead of %.1f um" % (1e6 * a["h1_median"], 1e6 * float(p["h1"]))
+    return a, None
 
 
 # ---------------------------------------------------------------------------
@@ -240,16 +252,27 @@ def mesh_counts(msh_path: Path) -> tuple[int | None, int]:
 
 
 def pair_check(coarse: dict, fine: dict, crit: dict = CRITERIA) -> dict:
-    """Changes from the coarser to the finer mesh, % relative to the finer one."""
+    """Changes from the coarser to the finer mesh, % relative to the finer one.
+
+    `declared`: the team's declared rule on the changes alone. `passes` also asks that the change plus
+    the iterative ranges of both runs (final 500 iterations) stays within the CL and CD tolerance:
+    the brief does not accept a difference between meshes that the iterations could have produced.
+    `cd_resolved`: the CD change is larger than that range, so it can be attributed to the mesh.
+    """
     d = {"dcl_pct": 100.0 * (fine["cl"] - coarse["cl"]) / fine["cl"],
          "dcd_pct": 100.0 * (fine["cd"] - coarse["cd"]) / fine["cd"]}
     wc, wf = coarse["wall"], fine["wall"]
     d["dcp_mid"] = max(max(abs(a - b) for a, b in zip(wc["cp_" + s], wf["cp_" + s])) for s in ("upper", "lower"))
     d["dcp_le"] = max(max(abs(a - b) for a, b in zip(wc["cp_le_" + s], wf["cp_le_" + s])) for s in ("upper", "lower"))
     d["dcpmin_pct"] = 100.0 * (wf["cpmin"] - wc["cpmin"]) / abs(wf["cpmin"])
-    d["passes"] = (abs(d["dcl_pct"]) <= crit["dcl_pct"] and abs(d["dcd_pct"]) <= crit["dcd_pct"]
-                   and d["dcp_mid"] <= crit["dcp_mid"] and d["dcp_le"] <= crit["dcp_le"]
-                   and abs(d["dcpmin_pct"]) <= crit["dcpmin_pct"])
+    d["declared"] = (abs(d["dcl_pct"]) <= crit["dcl_pct"] and abs(d["dcd_pct"]) <= crit["dcd_pct"]
+                     and d["dcp_mid"] <= crit["dcp_mid"] and d["dcp_le"] <= crit["dcp_le"]
+                     and abs(d["dcpmin_pct"]) <= crit["dcpmin_pct"])
+    for q in ("cl", "cd"):
+        d["osc_%s_pct" % q] = 100.0 * sum(x.get("range_" + q) or 0.0 for x in (coarse, fine)) / abs(fine[q])
+    d["cd_resolved"] = abs(d["dcd_pct"]) > d["osc_cd_pct"]
+    d["passes"] = (d["declared"] and abs(d["dcl_pct"]) + d["osc_cl_pct"] <= crit["dcl_pct"]
+                   and abs(d["dcd_pct"]) + d["osc_cd_pct"] <= crit["dcd_pct"])
     return d
 
 
@@ -270,7 +293,9 @@ def run_record(r: dict) -> dict | None:
     sm = (r.get("info") or {}).get("sm") or {}
     if "wall" not in sm:
         return None
+    win = sm.get("window") or {}
     return {"cl": r["cl"], "cd": r["cd"], "cells": r["cells"], "converged": bool(r.get("converged")),
+            "range_cl": (win.get("cl") or {}).get("range"), "range_cd": (win.get("cd") or {}).get("range"),
             "wall": sm["wall"], "face_size": r["params"].get("face_size"), "level": r["params"].get("level"),
             "max_skewness": r.get("max_skewness"), "wall_faces": sm.get("wall_faces")}
 
@@ -316,6 +341,7 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
         m["frac_in_band_sel"] = 0.5 * (w["yplus_upper"]["frac_in_band"] + w["yplus_lower"]["frac_in_band"])
         m["yplus_max_sel"] = max(w["yplus_upper"]["max"], w["yplus_lower"]["max"])
         m["max_skewness_sel"] = s.get("max_skewness")
+    m["pairs_declared_frac"] = sum(p["declared"] for p in pairs) / len(pairs)
     m["pairs_pass_frac"] = sum(p["passes"] for p in pairs) / len(pairs)
     # What the score looks at: the selected mesh, or the finest one when no mesh passes the rule.
     rep = levels[sel] if sel is not None else levels[-1]
@@ -355,7 +381,7 @@ def family_score(m: dict, weights: dict | None = None) -> float:
     s += w["bad_level"] * (len(m.get("failed_levels") or []) + m["n_levels"] - m["n_converged"])
     s += w["mono"] * 100.0 * m["cd_nonmono"]
     r = m["rep"]
-    s += w["band"] * 100.0 * (1.0 - r["frac_in_band"]) + 2.0 * max(0.0, r["yplus_max"] - 5.0)
+    s += w["band"] * 100.0 * (1.0 - r["frac_in_band"]) + 2.0 * max(0.0, YPLUS_8DEG * r["yplus_max"] - 5.0)
     s += w["cells"] * 100.0 * math.log10(max(r["cells"], 1) / 1e4)
     s += w["skew"] * max(0.0, r["max_skewness"] - 0.9)       # Ansys: > 0.95 is unacceptable for CFD
     return float(s)
@@ -404,7 +430,8 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
                 worker.mesher = None
             raise
     cells = int(stats.get("elements") or 0)
-    nwall, in_file = mesh_counts(rdir / "mesh.msh")
+    audit, unusable = mesh_audit(rdir / "mesh.msh", p)
+    nwall, in_file = audit["wall_faces"], audit["cells"]
     if in_file != cells or not nwall:
         raise RuntimeError("mesh file does not match: %d cells in the file, %d reported, wall faces %s"
                            % (in_file, cells, nwall))
@@ -413,7 +440,7 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
         "max_skewness": (stats.get("skewness") or {}).get("max"),
         "avg_skewness": (stats.get("skewness") or {}).get("avg"),
         "first_layer_height": p["h1"],
-        "info": {"sm": {"wall_faces": nwall, "te_tip_x": dom.te_tip_x, "readback": stats.get("readback"), "controls": stats.get("controls"),
+        "info": {"sm": {"wall_faces": nwall, "audit": audit, "te_tip_x": dom.te_tip_x, "readback": stats.get("readback"), "controls": stats.get("controls"),
                         "set_log": stats.get("set_log"), "mesh_messages": stats.get("messages"),
                         "aspect_ratio": stats.get("aspect_ratio"), "orthogonal": stats.get("orthogonal")}},
     }
@@ -424,6 +451,9 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
     if skew > MAX_SKEWNESS:
         # Ansys calls > 0.98 degenerate; Fluent 2026 R1 crashed on such trailing-edge cells
         patch.update(status="skipped", error="degenerate cells: max skewness %.4f" % skew)
+        return patch
+    if unusable:
+        patch.update(status="skipped", error="mesh not as the brief asks: " + unusable)
         return patch
     fp = {"mode": "2d", "device": "cpu", "processes": cfg.processes, "precision": "double", "aoa": cfg.aoa,
           "chunk": cfg.chunk, "min_iterations": cfg.min_iterations, "max_iterations": cfg.max_iterations,
@@ -437,6 +467,7 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
     sm = patch["info"]["sm"]
     sm["window"] = res.get("window")
     sm["residuals"] = res.get("residuals")
+    sm["residuals_stable"] = res.get("residuals_stable")
     sm["fluent_warnings"] = res.get("warnings")
     if res.get("cl") is not None:
         patch.update(cl=res["cl"], cd=res["cd"], converged=bool(res.get("converged")),

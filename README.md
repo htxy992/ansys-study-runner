@@ -110,6 +110,13 @@ built in and never varied:
   converged meshes, coarsest selected) picks the mesh;
 - convergence: all monitors (cl, cd, net mass flow, outlet u, v, k, omega) stable over the final
   500 iterations, with an iterative range of at most 1/5 of the declared between-mesh tolerance.
+  All scaled residuals must be level over the same window; if one still moves, the case is solved
+  again up to the iteration limit;
+- a pair of meshes passes only if the change *plus* the iterative ranges of both runs stays within the
+  CL and CD tolerance; the plain declared rule and whether the CD change is larger than the
+  iterative scatter are stored next to it;
+- every mesh file is checked, not only the settings: at most 5 % triangles, all inflation layers built
+  on at least half of the wall, first-layer height within 10 % of the setting.
 
 Searched (the settings the brief leaves to the team, chosen once and then fixed): Curvature Normal
 Angle, Local Min Size, sizing growth rate, the Inflation design (design y+ at the V9 pilot wall
@@ -170,8 +177,16 @@ updates the code. Runs that crash are repeated once; while someone else uses the
 license the worker waits. After `max_candidates` the best five are solved again with settings changed
 by about 4 %, to separate real optima from lucky meshes.
 
-The runner finds settings; it does not produce the deliverable. A chosen candidate still has to be
-built and solved as Workbench Design Points in the team's own project, as Milestone 2 requires.
+`yplus_design` runs from 2.0 to 4.2: below 2 most of the lower surface stays under y+ = 1, above 4.2 the
+8 deg point of the sweep would exceed 5 (y+max grows by a factor of 1.17 from 6 to 8 deg).
+
+What the result does and does not show:
+
+- The runner finds settings; it does not produce the deliverable. A chosen candidate still has to be
+  built and solved as Workbench Design Points in the team's own project, as Milestone 2 requires.
+- The best of some hundred candidates is a selected result, so its score is optimistic. Say how it was
+  chosen, declare the acceptance rule before solving it again, and judge it by that new run.
+- A closure with `te_ext` = 4 makes the airfoil 0.5 % longer; the reference chord stays 1 m, as in V9 (0.13 %).
 
 ## Study file
 
