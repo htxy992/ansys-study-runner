@@ -66,6 +66,7 @@ SM_DEFAULTS: dict[str, Any] = {
 # Team's declared M2 rule (M2_criteria_declared.md, 2026-12-07 03:27), % relative to the finer mesh.
 CRITERIA = {"dcl_pct": 0.5, "dcd_pct": 1.0, "dcp_mid": 0.02, "dcp_le": 0.05, "dcpmin_pct": 2.0}
 CP_MID = [round(0.05 * i, 2) for i in range(1, 20)]                    # 0.05 ... 0.95
+MAX_SKEWNESS = 0.98
 MIN_LEVELS = 5                                                         # brief: at least five meshes
 CP_LE = [0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03]
 
@@ -406,6 +407,11 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
     }
     if cells > cfg.cell_limit:
         patch.update(status="skipped", error=f"{cells} cells exceed the cell limit ({cfg.cell_limit})")
+        return patch
+    skew = patch["max_skewness"] or 0.0
+    if skew > MAX_SKEWNESS:
+        # Ansys calls > 0.98 degenerate; Fluent 2026 R1 crashed on such trailing-edge cells
+        patch.update(status="skipped", error="degenerate cells: max skewness %.4f" % skew)
         return patch
     fp = {"mode": "2d", "device": "cpu", "processes": cfg.processes, "precision": "double", "aoa": cfg.aoa,
           "chunk": cfg.chunk, "min_iterations": cfg.min_iterations, "max_iterations": cfg.max_iterations,
