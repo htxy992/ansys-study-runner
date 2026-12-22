@@ -6,6 +6,7 @@ import pytest
 
 from ansys_study_runner import sm
 from ansys_study_runner.config import load_study
+from ansys_study_runner.geometry import _sample
 from ansys_study_runner.sm_fluent import SM_JOURNAL
 from ansys_study_runner.sm_geometry import TE_CLOSURES, SMGeometry, build_sm_domain, load_dat, profile_spline
 from ansys_study_runner.sm_mesh import SM_MESH_SCRIPT, layers_for_stack, stack_height
@@ -33,12 +34,42 @@ def test_spline_keeps_every_file_point():
     assert np.abs(spl(s) - pts).max() < 1e-12
 
 
-@pytest.mark.parametrize("closure", TE_CLOSURES)
-def test_te_closure_meets_both_surfaces(closure):
-    d = build_sm_domain(SMGeometry(te_closure=closure, te_ext=2.0))
+SHAPES = [SMGeometry(), SMGeometry("superellipse", 1, 4, -0.5, 1), SMGeometry("superellipse", 4, 1.5, 0.5, 1),
+          SMGeometry("superellipse", 0.5, 2), SMGeometry("g1", 4, te_asym=0.5), SMGeometry("g1", 0.5, te_asym=-0.5),
+          SMGeometry("g2", 4, te_asym=-0.5), SMGeometry("g2", 0.5)]
+
+
+@pytest.mark.parametrize("spec", SHAPES, ids=lambda s: "%s-%g-%g-%g" % (s.te_closure, s.te_ext, s.te_n, s.te_asym))
+def test_te_closure_meets_both_surfaces(spec):
+    d = build_sm_domain(spec)
     te = next(e for e in d.edges if e.name == "te")
     assert te.start.xy == tuple(d.points[-1]) and te.end.xy == tuple(d.points[0])
-    assert 1.0 < d.te_tip_x < 1.01
+    assert d.te_tip_x == pytest.approx(1.0 + 0.0013 * spec.te_ext, abs=2e-5)
+
+
+def test_superellipse_2_is_an_ellipse_and_1_is_the_arc():
+    p = _sample(next(e for e in build_sm_domain(SMGeometry("superellipse", 3, 2)).edges if e.name == "te"), 500)
+    assert np.abs(((p[:, 0] - 1) / 0.0039) ** 2 + (p[:, 1] / 0.0013) ** 2 - 1).max() < 5e-3
+
+
+@pytest.mark.parametrize("kind", ["g1", "g2"])
+def test_bezier_continuity(kind):
+    d = build_sm_domain(SMGeometry(kind, 3, te_asym=0.3))
+    by = {e.name: _sample(e, 200001) for e in d.edges[:3]}
+    lo, te, up = by["lower"], by["te"], by["upper"]
+
+    def tangent_curv(p):
+        h = 2000
+        a, b, c = p[0], p[h], p[2 * h]
+        u, v = b - a, c - b
+        cr = u[0] * v[1] - u[1] * v[0]
+        return np.degrees(np.arctan2(u[1], u[0])), 2 * cr / (np.linalg.norm(u) * np.linalg.norm(v) * np.linalg.norm(c - a))
+    a0, k0 = tangent_curv(lo[::-1][:4002])
+    a1, k1 = tangent_curv(te)
+    assert abs((a0 + 180) % 360 - a1 % 360) < 1.0 or abs(((a0 + 180) - a1 + 180) % 360 - 180) < 1.0
+    if kind == "g2":
+        assert abs(k1) < 25          # 1/m; a semicircle has 770
+    assert up[0] == pytest.approx(te[-1])
 
 
 def test_h1_matches_v9_redesign():
@@ -61,8 +92,8 @@ def test_v9_candidate_and_family():
     # only P4 varies within a family
     keys = set(fam[0]) - {"face_size", "level"}
     assert all(all(f[k] == fam[0][k] for k in keys) for f in fam)
-    refs = sm.reference_runs(c, "arc", 1.0)
-    assert len(refs) == 2 and refs[0]["ref_key"] == "arc" and refs[1]["normal_angle_deg"] == 0.3 and refs[1]["face_size"] == 0.045 and "ref_wall_divisions" not in refs[1]
+    refs = sm.reference_runs(c, m)
+    assert [r["level"] for r in refs] == [1, 2] and {r["ref_key"] for r in refs} == {"arc"}
 
 
 def _wall(cp_shift=0.0, yp=2.0, n=200):
@@ -137,7 +168,7 @@ def test_journal_has_v9_numerics():
     compile(j.replace("__PARAMS__", "{}"), "journal", "exec")
 
 
-@pytest.mark.parametrize("closure", TE_CLOSURES)
+@pytest.mark.parametrize("closure", [s for s in SHAPES], ids=lambda s: "%s-%g-%g-%g" % (s.te_closure, s.te_ext, s.te_n, s.te_asym))
 def test_sm_step_is_valid_c_domain(tmp_path, closure):
     pytest.importorskip("OCP")
     from OCP.BRepCheck import BRepCheck_Analyzer
@@ -147,9 +178,7 @@ def test_sm_step_is_valid_c_domain(tmp_path, closure):
     from OCP.STEPControl import STEPControl_Reader
     from OCP.TopAbs import TopAbs_EDGE, TopAbs_FACE
     from OCP.TopExp import TopExp_Explorer
-    from ansys_study_runner.geometry import _sample
-
-    d = build_sm_domain(SMGeometry(te_closure=closure, te_ext=4.0))
+    d = build_sm_domain(closure)
     d.write(tmp_path / "c.step")
     r = STEPControl_Reader()
     assert r.ReadFile(str(tmp_path / "c.step")) == IFSelect_RetDone
@@ -180,3 +209,33 @@ def test_every_point_of_the_space_reaches_the_stack():
         assert m["stack_m"] >= 0.98 * sm.SM_DEFAULTS["stack"] and m["layers"] <= 60
     for y, r in ((1.0, 1.12), (3.0, 1.25)):          # corners
         sm.candidate_mesh(c, {"yplus_design": y, "inflation_growth": r})
+
+
+def test_whole_space_gives_valid_shapes_and_keys():
+    c = cfg()
+    kinds = set()
+    for p in sm.lhs_candidates(c, 150, seed=5):
+        m = sm.candidate_mesh(c, p)
+        build_sm_domain(sm.geometry(m))
+        assert sm.candidate_mesh(c, m)["ref_key"] == m["ref_key"]
+        kinds.add(m["te_closure"])
+    assert kinds == set(TE_CLOSURES)
+
+
+def test_residuals_from_transcript():
+    from ansys_study_runner.sm_fluent import residual_window
+    line = "  %4d  7.2035e-04  7.5635e-09  1.1054e-08  3.8969e-05  9.8844e-05  0:00:01   31\n"
+    r = residual_window("  iter  continuity\n" + "".join(line % i for i in range(1, 600)), 500)
+    assert set(r) == {"continuity", "x-velocity", "y-velocity", "k", "omega"}
+    assert r["k"]["last"] == pytest.approx(3.8969e-5) and abs(r["k"]["drift"]) < 1e-9
+
+
+@pytest.mark.parametrize("spec", SHAPES, ids=lambda s: "%s-%g-%g-%g" % (s.te_closure, s.te_ext, s.te_n, s.te_asym))
+def test_reference_mesh(tmp_path, spec):
+    pytest.importorskip("gmsh")
+    from ansys_study_runner.msh import _cell_loops, _normal_points_to_c1, read_msh
+    from ansys_study_runner.refmesh import build_reference
+    r = build_reference(build_sm_domain(spec), 0, tmp_path / "r.msh")
+    assert r["min_area"] > 0 and r["skewness"]["max"] < 0.9
+    m = read_msh(tmp_path / "r.msh")
+    assert m.n_cells == r["elements"] and _normal_points_to_c1(m, _cell_loops(m))   # as Ansys Meshing writes it

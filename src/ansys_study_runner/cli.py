@@ -117,7 +117,7 @@ def _sm_try_params(study, sets: list[str]) -> dict:
             raise SystemExit(f"unknown SM parameter {k}")
     if any(kv.startswith("reference=") for kv in sets):
         m = smmod.candidate_mesh(cfg, cand)
-        return smmod.reference_runs(cfg, m["te_closure"], m["te_ext"])[level]
+        return {**smmod.reference_runs(cfg, m)[0], "level": level, "h1": smmod.LEVELS[level]["h1"]}
     if any(kv.split("=")[0] in ("yplus_design", "stack") for kv in sets):
         cand.pop("h1", None)
         cand.pop("layers", None)
@@ -155,13 +155,20 @@ def cmd_try(args) -> int:
 
 
 def _queue(sb: Supabase, study_id: str, items: list[dict], phase: str, device: str = "any") -> int:
-    existing = sb.select("runs", study_id=f"eq.{study_id}", select="idx", order="idx.desc", limit="1")
-    start = (existing[0]["idx"] + 1) if existing else 0
-    rows = [{"study_id": study_id, "idx": start + i, "phase": phase, "params": p, "device": device}
-            for i, p in enumerate(items)]
-    for i in range(0, len(rows), 200):
-        sb.insert("runs", rows[i:i + 200])
-    return len(rows)
+    for attempt in range(6):
+        existing = sb.select("runs", study_id=f"eq.{study_id}", select="idx", order="idx.desc", limit="1")
+        start = (existing[0]["idx"] + 1) if existing else 0
+        rows = [{"study_id": study_id, "idx": start + i, "phase": phase, "params": p, "device": device}
+                for i, p in enumerate(items)]
+        try:
+            for i in range(0, len(rows), 200):
+                sb.insert("runs", rows[i:i + 200])
+            return len(rows)
+        except SupabaseError as e:
+            if "HTTP 409" not in str(e) or len(rows) > 200 or attempt == 5:
+                raise
+            time.sleep(1 + attempt)     # another worker took these numbers; a batch is all or nothing
+    return 0
 
 
 def cmd_init(args) -> int:
@@ -176,11 +183,8 @@ def cmd_init(args) -> int:
         return 0
     if smmod.is_sm(study.raw):
         cfg = smmod.sm_config(study.raw)
-        runs = sb.select("runs", study_id=f"eq.{row['id']}", order="idx.asc", limit="100000")
-        n = smmod.queue_candidates(sb, row, cfg, [dict(smmod.V9)], "baseline", runs)
-        runs = sb.select("runs", study_id=f"eq.{row['id']}", order="idx.asc", limit="100000")
-        n += smmod.queue_candidates(sb, row, cfg, smmod.lhs_candidates(cfg, args.doe or cfg.doe_candidates, study.seed),
-                                    "doe", runs)
+        n = smmod.queue_candidates(sb, row, cfg, [dict(smmod.V9)], "baseline")
+        n += smmod.queue_candidates(sb, row, cfg, smmod.lhs_candidates(cfg, args.doe or cfg.doe_candidates, study.seed), "doe")
         print(f"queued {n} runs (V9 baseline, {args.doe or cfg.doe_candidates} LHS candidates, reference meshes)")
         return 0
     n = 0
@@ -197,13 +201,14 @@ def _study_and_runs(sb: Supabase, name: str):
     rows = sb.select("studies", name=f"eq.{name}")
     if not rows:
         raise SystemExit(f"no study '{name}'")
-    runs = sb.select("runs", study_id=f"eq.{rows[0]['id']}", order="idx.asc", limit="100000")
+    light = {"select": "id,idx,phase,status,params"} if smmod.is_sm(rows[0]["config"]) else {}
+    runs = sb.select_all("runs", study_id=f"eq.{rows[0]['id']}", **light)
     return rows[0], runs
 
 
 def _sm_status(sb, srow, runs, top: int) -> None:
     cfg = smmod.sm_config(srow["config"])
-    cands = sb.select("candidates", study_id=f"eq.{srow['id']}", order="idx.asc", limit="10000")
+    cands = sb.select_all("candidates", study_id=f"eq.{srow['id']}")
     if not cands:
         print("no candidates yet")
         return
@@ -211,26 +216,20 @@ def _sm_status(sb, srow, runs, top: int) -> None:
     for c in cands:
         by[c["status"]] = by.get(c["status"], 0) + 1
     print("candidates: " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
-    refs = sorted({r["params"]["ref_key"] for r in runs if r["params"].get("kind") == "reference"})
-    for k in refs:
-        rv = smmod.reference_value(runs, k)
-        if rv:
-            print(f"  reference {k:<14} cl={rv['cl']:.5f} cd={rv['cd']:.6f} cells={rv['cells']}"
-                  + (f"  (last refinement dCD {rv['dcd_pct']:+.2f} %)" if "dcd_pct" in rv else ""))
     done = sorted([c for c in cands if c.get("score") is not None], key=lambda c: c["score"])
     base = next((c for c in cands if c["phase"] == "baseline"), None)
     rows = done[:top] + ([base] if base and base not in done[:top] else [])
     if rows:
-        print(f"\n{'#':>4} {'score':>7} {'angle':>6} {'minsz':>7} {'grow':>5} {'TE':<10} {'h1um':>5} {'N':>3} {'r':>5}"
-              f" {'P4sel':>6} {'cells':>7} {'CDerr%':>7} {'CLerr%':>7} {'nonmono%':>8} {'y+band':>6}")
+        print(f"\n{'#':>4} {'score':>7} {'angle':>6} {'minsz':>7} {'grow':>5} {'TE':<21} {'h1um':>5} {'N':>3} {'r':>5}"
+              f" {'P4sel':>6} {'cells':>7} {'CDerr%':>7} {'CDfam%':>7} {'nonmono%':>8} {'y+band':>6}")
     for c in rows:
         m, q, mm = c.get("metrics") or {}, c["params"], c["params"]["_mesh"]
-        te = mm["te_closure"] + ("" if mm["te_closure"] == "arc" else "-%g" % mm["te_ext"])
+        te = mm["ref_key"].replace("superellipse", "se")
         sc = "%.3f" % c["score"] if c.get("score") is not None else c["status"]
         print(f"{c['idx']:>4} {sc:>7} {mm['normal_angle_deg']:>6.2f} {mm['local_min_size'] * 1e3:>6.2f}m {mm['face_growth']:>5.2f}"
-              f" {te:<10} {mm['h1'] * 1e6:>5.1f} {mm['layers']:>3} {mm['inflation_growth']:>5.2f}"
+              f" {te:<21} {mm['h1'] * 1e6:>5.1f} {mm['layers']:>3} {mm['inflation_growth']:>5.2f}"
               f" {m.get('selected_face_size') or '-':>6} {m.get('cells_sel') or '-':>7}"
-              f" {m.get('cd_err_sel_pct', float('nan')):>7.2f} {m.get('cl_err_sel_pct', float('nan')):>7.2f}"
+              f" {m.get('cd_err_sel_pct', float('nan')):>7.2f} {m.get('cd_err_mean_pct', float('nan')):>7.2f}"
               f" {100 * m.get('cd_nonmono', float('nan')):>8.2f} {m.get('frac_in_band_sel', float('nan')):>6.2f}"
               + ("  <- V9" if c["phase"] == "baseline" else ""))
 
@@ -245,8 +244,8 @@ def cmd_status(args) -> int:
         print(f"{args.name}: runs " + ", ".join(f"{k} {v}" for k, v in sorted(by.items())))
         if args.rescore:
             cfg = smmod.sm_config(srow["config"])
-            for c in sb.select("candidates", study_id=f"eq.{srow['id']}", order="idx.asc", limit="10000"):
-                smmod.evaluate_candidate(sb, srow["id"], c, runs, cfg)
+            for c in smmod._candidates(sb, srow["id"]):
+                smmod.evaluate_candidate(sb, srow["id"], c, cfg)
         _sm_status(sb, srow, runs, args.top)
         return 0
     by = {}
@@ -297,7 +296,7 @@ def cmd_enqueue(args) -> int:
     device = args.device or "any"
     if smmod.is_sm(srow["config"]):
         cfg = smmod.sm_config(srow["config"])
-        cands = sb.select("candidates", study_id=f"eq.{srow['id']}", order="idx.asc", limit="10000")
+        cands = smmod._candidates(sb, srow["id"])
         if args.optimise:
             new = smmod.optimise_candidates(cfg, cands, args.optimise, seed=len(cands))
             phase = "opt"
@@ -306,7 +305,7 @@ def cmd_enqueue(args) -> int:
             phase = "doe"
         else:
             raise SystemExit("SM study: use --optimise N or --doe N")
-        print(f"queued {smmod.queue_candidates(sb, srow, cfg, new, phase, runs)} runs")
+        print(f"queued {smmod.queue_candidates(sb, srow, cfg, new, phase)} runs")
         return 0
     if args.doe:
         n = _queue(sb, srow["id"], doe(study, args.doe, seed=int(time.time())), "doe", device)

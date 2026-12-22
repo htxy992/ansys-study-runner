@@ -19,6 +19,7 @@ from typing import Any
 log = logging.getLogger("ansys_study_runner.mesh")
 
 SYSTEM = "FFF"
+MESH_TIMEOUT_S = 3600.0     # a hung mesher costs one run, not the study
 
 # Runs inside Mechanical/Meshing (IronPython 2.7): no f-strings.
 MESH_SCRIPT = r'''
@@ -158,11 +159,13 @@ class WorkbenchMesher:
         self.project_dir = Path(project_dir)
         self.project_dir.mkdir(parents=True, exist_ok=True)
         # Own work folder and no re-attaching, so the runner never shares a Workbench with Claude Desktop.
-        settings = Settings(workdir=self.project_dir / "wb", attach_existing=False, on_exit="close")
+        settings = Settings(workdir=self.project_dir / "wb", attach_existing=False, on_exit="close",
+                            request_timeout=MESH_TIMEOUT_S)
         settings.ensure_dirs()
         self.manager = SessionManager(settings)
         self._ready = False
         self._mode: str | None = None
+        self.count = 0
 
     def _wb(self, code: str, args: dict | None = None, label: str = "") -> Any:
         return self.manager.run_wb(code, args or {}, label=label)
@@ -192,6 +195,7 @@ class WorkbenchMesher:
 
         script: Meshing script to run (default MESH_SCRIPT; SM mode passes the brief-conform one)."""
         self.setup("2d")
+        self.count += 1
         props = {"GeometryImportAnalysisType": "AnalysisType_2D"}
         self._call("mcp_import_geometry", "import geometry", system=SYSTEM, path=str(step_path), properties=props)
         args = dict(params)
@@ -241,7 +245,7 @@ class WorkbenchMesher:
 
     def close(self) -> None:
         try:
-            self.manager.stop(save=False)
+            self.manager.stop(save=False, force=True)
         except Exception as e:  # pragma: no cover
             log.warning("stopping Workbench failed: %s", e)
         self._ready = False

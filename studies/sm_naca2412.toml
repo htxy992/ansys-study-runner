@@ -31,33 +31,31 @@ tol_cd = 2.7e-5          # 1/5 of the declared 1 % (CD 0.0135)
 tol_monitor = 1.0e-3     # relative range of the outlet u, v, k, omega
 tol_mdot = 1.0e-4        # kg/s, range of the net mass flow
 timeout_min = 90
-doe_candidates = 10      # LHS candidates queued by init (plus the V9 baseline)
+doe_candidates = 40      # LHS candidates queued by init (plus the V9 baseline)
 auto_batch = 3           # idle workers ask Optuna for this many new candidates
+max_candidates = 250     # about 20 days on one PC; then the best 5 are confirmed with +-4 % settings
+confirm_top = 5
 
-[sm.weights]             # score = |CD err %| + 0.5 |CL err %| + 0.5 non-monotonic CD % + ...
-cd = 1.0
-cl = 0.5
-mono = 0.5
+[sm.weights]             # score in "per cent": see family_score in sm.py
+cd = 1.0                 # mean of |CD error| of the selected mesh and of the whole family
+cl = 0.5                 # same for CL
+mono = 0.5               # non-monotonic CD along the family, %
 band = 0.02              # per % of wall (x/c 0.01..0.99) outside y+ 1..5
-cells = 0.01             # per decade of cells of the selected mesh, x100
+cells = 0.01             # x100 per decade of cells of the selected mesh
+skew = 50.0              # per unit of max skewness above 0.9
+bad_level = 0.5          # per P4 level that failed or did not converge
 
-[sm.ref]                 # reference meshes per geometry (not part of any family): same method, much finer wall
-# Ansys Meshing 2026 R1 crashed with the semicircle TE + inflation below normal angle 0.3 deg or local
-# min size 1 mm (probes 2026-12-21), so the reference refines through the normal angle: 0.3 deg gives
-# 239 wall faces against 95-100 in V9.
-face_size = [0.06, 0.045]
-normal_angle_deg = [0.4, 0.3]
-local_min_size = [1.0e-3, 1.0e-3]
-face_growth = 1.1
-yplus = 0.7
-inflation_growth = 1.18
-wall_divisions = [0, 0]  # >0 adds hard biased wall divisions (mesher crashed with them + inflation in 2026 R1)
+[sm.ref]                 # independent reference meshes per geometry (refmesh.py), never part of a family
+levels = [1, 2]
 
 [sm.space]
 normal_angle_deg = { kind = "log", low = 0.3, high = 12.0 }     # Capture Curvature Normal Angle [deg]
-local_min_size = { kind = "log", low = 5.0e-4, high = 3.0e-3 }  # Local Min Size [m]; arc TE crashes below ~1 mm
+local_min_size = { kind = "log", low = 2.5e-4, high = 3.0e-3 }  # Local Min Size [m]
 face_growth = { kind = "float", low = 1.05, high = 1.2 }        # Face Sizing growth rate
-te_closure = ["arc", "ellipse", "bezier"]
-te_ext = [1.0, 2.0, 4.0]                                        # ellipse/bezier length in half gaps
-yplus_design = { kind = "float", low = 1.0, high = 3.0 }        # h1 = 2 y+ nu / u_tau(19.2 Pa)
-inflation_growth = { kind = "float", low = 1.12, high = 1.25 }  # 1.12 is the lowest rate that still reaches the 36 mm stack within 60 layers at y+ 1
+te_closure = ["arc", "superellipse", "g1", "g2"]
+te_ext = { kind = "float", low = 0.5, high = 4.0 }              # reach behind x = 1 in half gaps (0.65 .. 5.2 mm)
+te_n = { kind = "float", low = 1.5, high = 4.0 }                # superellipse: 1.5 pointed, 2 ellipse, 4 blunt
+te_asym = { kind = "float", low = -0.5, high = 0.5 }            # tip shifted down / up
+te_tilt = [0.0, 1.0]                                            # superellipse: horizontal / along the surfaces
+yplus_design = { kind = "float", low = 1.0, high = 4.8 }        # h1 = 2 y+ nu / u_tau(19.2 Pa)
+inflation_growth = { kind = "float", low = 1.12, high = 1.25 }

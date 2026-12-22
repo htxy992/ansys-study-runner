@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import logging
 import platform
+import re
+import shutil
 import socket
 import threading
 import time
@@ -44,14 +46,21 @@ def mesh_args(params: dict, flow: Flow) -> dict:
     }
 
 
+# Ansys Student runs one application at a time, so the runner has to wait while someone uses Ansys.
+LICENSE_BUSY = re.compile(r"unexpected licen[sc]e problem|licen[sc]e[^\n]{0,60}(not available|denied|failed|could not|in use|limit)"
+                          r"|(could not|failed to|unable to)[^\n]{0,40}licen[sc]e", re.I)
+RECYCLE_AFTER = 25          # Ansys meshes per Workbench session
+KEEP_MESH_BYTES = 5_000_000
+
+
 class Heartbeat(threading.Thread):
     def __init__(self, sb: Supabase, run_id: str, worker: str, every: float = 60.0) -> None:
         super().__init__(daemon=True)
         self.sb, self.run_id, self.worker, self.every = sb, run_id, worker, every
-        self._stop = threading.Event()
+        self._done = threading.Event()
 
     def run(self) -> None:
-        while not self._stop.wait(self.every):
+        while not self._done.wait(self.every):
             try:
                 now = time.strftime("%Y-%m-%dT%H:%M:%S%z")
                 self.sb.update("runs", {"id": self.run_id}, {"heartbeat_at": now})
@@ -60,7 +69,7 @@ class Heartbeat(threading.Thread):
                 log.warning("heartbeat failed: %s", e)
 
     def stop(self) -> None:
-        self._stop.set()
+        self._done.set()
 
 
 class Worker:
@@ -95,8 +104,11 @@ class Worker:
 
     def loop(self, exit_when_empty: bool = False, max_runs: int | None = None, idle_sleep: float = 60.0) -> int:
         self.register()
+        if self.is_sm:
+            smmod.sync(self)
         done = 0
         last_requeue = 0.0
+        fast_failures = 0
         try:
             while max_runs is None or done < max_runs:
                 if time.time() - last_requeue > 600:
@@ -124,8 +136,16 @@ class Worker:
                         break
                     time.sleep(idle_sleep)
                     continue
-                self.execute(run)
+                res = self.execute(run)
                 done += 1
+                if res.get("_license_busy"):
+                    log.info("Ansys license in use; trying again in 10 minutes")
+                    time.sleep(600)
+                # Something is broken on this PC (disk full, Ansys update ...): do not burn through the queue.
+                fast_failures = fast_failures + 1 if res.get("error") and res["duration_s"] < 45 else 0
+                if fast_failures >= 4:
+                    log.error("%d runs in a row failed at once; pausing for 30 minutes", fast_failures)
+                    time.sleep(1800)
         finally:
             if self.mesher:
                 self.mesher.close()
@@ -139,7 +159,11 @@ class Worker:
         rdir.mkdir(parents=True, exist_ok=True)
         (rdir / "params.json").write_text(json.dumps(params, indent=2), encoding="utf-8")
         log.info("run %s (%s): %s", idx, run["phase"], json.dumps(run["params"]))
-        self.sb.update("workers", {"name": self.name}, {"current_run": run["id"]})
+        if run["id"] != "local":
+            try:
+                self.sb.update("workers", {"name": self.name}, {"current_run": run["id"]})
+            except Exception as e:
+                log.warning("worker status not sent: %s", e)
         hb = Heartbeat(self.sb, run["id"], self.name)
         hb.start()
         t0 = time.time()
@@ -154,9 +178,18 @@ class Worker:
             hb.stop()
         patch["duration_s"] = round(time.time() - t0, 1)
         patch["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        retry = busy = False
+        if getattr(self, "is_sm", False) and run.get("id") != "local" and patch.get("status") == "failed":
+            busy = bool(LICENSE_BUSY.search(patch.get("error") or ""))
+            retry = busy or run.get("attempts", 1) < 2          # Ansys Meshing sometimes crashes at random
         points = patch.pop("_points", [])
         (rdir / "result.json").write_text(json.dumps({"run": patch, "points": points}, indent=2, default=str),
                                           encoding="utf-8")
+        if retry:
+            patch = {"status": "pending", "worker": None, "error": patch.get("error"), "duration_s": patch["duration_s"],
+                     "attempts": run.get("attempts", 1) - (1 if busy else 0)}
+        elif patch.get("status") == "done":
+            patch["error"] = None
         self.sb.durable("PATCH", "runs", patch, params={"id": f"eq.{run['id']}"}, prefer="return=minimal")
         if points:
             rows = [{"run_id": run["id"], **p} for p in points]
@@ -164,6 +197,9 @@ class Worker:
                             prefer="resolution=merge-duplicates,return=minimal")
         log.info("run %s %s in %.0f s: cl=%s cd=%s cells=%s", idx, patch.get("status"), patch["duration_s"],
                  patch.get("cl"), patch.get("cd"), patch.get("cells"))
+        self._tidy(rdir)
+        if retry:
+            return {**patch, "_license_busy": busy}
         if getattr(self, "is_sm", False) and run.get("id") != "local":
             try:
                 self.sb.flush()
@@ -171,6 +207,17 @@ class Worker:
             except Exception as e:
                 log.warning("candidate update failed: %s", e)
         return patch
+
+    def _tidy(self, rdir: Path) -> None:
+        """Weeks of runs: drop large meshes and restart Workbench (with a clean folder) now and then."""
+        for f in rdir.glob("*.msh"):
+            if f.stat().st_size > KEEP_MESH_BYTES:
+                f.unlink(missing_ok=True)
+        if self.mesher is not None and self.mesher.count >= RECYCLE_AFTER:
+            folder = self.mesher.project_dir
+            self.mesher.close()
+            self.mesher = None
+            shutil.rmtree(folder, ignore_errors=True)
 
     def _pipeline(self, run: dict, params: dict, rdir: Path) -> dict:
         if getattr(self, "is_sm", False):

@@ -8,24 +8,25 @@ What the brief fixes (Atenea LAB project, Milestones 1-2) and the runner never c
   Size (P4) varies, everything else is fixed.
 
 What the brief leaves to the team (chosen once, recorded, then fixed) - the search space:
-  Curvature Normal Angle and Local Min Size, the sizing growth rate, the trailing-edge closure,
-  and the Inflation design (h1 from a design y+, growth rate, stack height).
+  Curvature Normal Angle and Local Min Size, the sizing growth rate, the shape of the
+  trailing-edge closure (sm_geometry.py), and the Inflation design (h1 from a design y+, growth).
 
 A candidate is one set of those fixed settings. For each candidate the runner solves the whole
 P4 family at 6 deg (one run per P4), applies the team's declared M2 rule (M2_criteria_declared.md)
-to select a mesh, and scores the family:
-  - how far the selected mesh is from the mesh-converged result of the same geometry
-    (a reference mesh with fine biased wall divisions, which is not part of any family),
+to select a mesh, and scores the family against the mesh-converged result of the same geometry
+(refmesh.py: an independent mesher, never part of a family):
+  - error of CD and CL, half for the selected mesh and half averaged over the family. Two meshes
+    with the same settings can differ by 3 % in CD (V9 DP0 rebuilt: 7602 instead of 7448 cells),
+    so a single good mesh may be luck; a good family is not,
   - whether drag converges monotonically along the family,
   - how much of the wall lies in the brief's y+ band 1..5,
-  - the cell count of the selected mesh.
+  - cells and skewness of the selected mesh, and P4 levels that failed or did not converge.
 Agreement with the wind tunnel or XFOIL is deliberately NOT part of the score: tuning the mesh
 towards the validation data would make the later comparison meaningless.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import math
@@ -38,6 +39,7 @@ import numpy as np
 
 from .config import Param
 from .msh import read_msh
+from .refmesh import LEVELS, build_reference
 from .sm_geometry import SMGeometry, build_sm_domain
 from .sm_mesh import SM_MESH_SCRIPT, layers_for_stack, stack_height
 
@@ -52,7 +54,10 @@ SM_DEFAULTS: dict[str, Any] = {
     "local_min_size": 1.0e-3,     # m
     "face_growth": 1.2,
     "te_closure": "arc",
-    "te_ext": 1.0,                # ellipse/bezier length in half gaps
+    "te_ext": 1.0,                # reach behind x = 1 in half gaps
+    "te_n": 2.0,                  # superellipse exponent
+    "te_asym": 0.0,
+    "te_tilt": 0.0,
     "yplus_design": 1.0,          # design y+ at the design wall shear
     "inflation_growth": 1.2,
     "stack": 0.036,               # m, total inflation height to reach (covers delta99 = 28.7 mm, V9 M1)
@@ -61,6 +66,7 @@ SM_DEFAULTS: dict[str, Any] = {
 # Team's declared M2 rule (M2_criteria_declared.md, 2026-12-07 03:27), % relative to the finer mesh.
 CRITERIA = {"dcl_pct": 0.5, "dcd_pct": 1.0, "dcp_mid": 0.02, "dcp_le": 0.05, "dcpmin_pct": 2.0}
 CP_MID = [round(0.05 * i, 2) for i in range(1, 20)]                    # 0.05 ... 0.95
+MIN_LEVELS = 5                                                         # brief: at least five meshes
 CP_LE = [0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03]
 
 
@@ -88,14 +94,14 @@ class SMConfig:
     processes: int = 4
     timeout_min: float = 90.0
     cell_limit: int = 1_000_000
-    doe_candidates: int = 10
+    doe_candidates: int = 40
     auto_batch: int = 3
-    ref: dict = field(default_factory=lambda: {"face_size": [0.06, 0.045], "normal_angle_deg": [0.4, 0.3],
-                                               "local_min_size": [1.0e-3, 1.0e-3], "yplus": 0.7,
-                                               "inflation_growth": 1.18, "face_growth": 1.1,
-                                               "wall_divisions": [0, 0], "bias": 10.0, "te_divisions": 16})
+    max_candidates: int = 250      # afterwards the best ones are confirmed with slightly changed settings
+    confirm_top: int = 5
+    ref: dict = field(default_factory=lambda: {"levels": [1, 2]})
     space: list[Param] = field(default_factory=list)
-    weights: dict = field(default_factory=lambda: {"cd": 1.0, "cl": 0.5, "mono": 0.5, "band": 0.05, "cells": 0.01})
+    weights: dict = field(default_factory=lambda: {"cd": 1.0, "cl": 0.5, "mono": 0.5, "band": 0.02, "cells": 0.01,
+                                                   "skew": 50.0, "bad_level": 0.5})
 
 
 def sm_config(raw: dict) -> SMConfig:
@@ -135,40 +141,46 @@ def candidate_mesh(cfg: SMConfig, c: dict) -> dict:
     if not c.get("layers") and stack_height(h1, float(c["inflation_growth"]), n) < 0.98 * float(c["stack"]):
         raise ValueError("inflation cannot reach the %.1f mm stack within %d layers (h1 %.1f um, rate %.3f)"
                          % (1e3 * float(c["stack"]), n, 1e6 * h1, float(c["inflation_growth"])))
-    te_ext = 1.0 if c["te_closure"] == "arc" else float(c["te_ext"])
+    te = te_params(c)
     return {"normal_angle_deg": float(c["normal_angle_deg"]), "local_min_size": float(c["local_min_size"]),
-            "face_growth": float(c["face_growth"]), "te_closure": c["te_closure"], "te_ext": te_ext,
+            "face_growth": float(c["face_growth"]), **te, "ref_key": geometry_key(te),
             "h1": h1, "layers": n, "inflation_growth": float(c["inflation_growth"]),
             "stack_m": stack_height(h1, float(c["inflation_growth"]), n)}
 
 
-def geometry_key(te_closure: str, te_ext: float) -> str:
-    return te_closure if te_closure == "arc" else "%s-%g" % (te_closure, round(float(te_ext), 3))
-
-
-def reference_runs(cfg: SMConfig, te_closure: str, te_ext: float) -> list[dict]:
-    """Two reference meshes of a geometry: the same method as the families, but much finer
-    (smaller normal angle and local min size, small P4, y+ below 1). Optional hard wall divisions
-    (wall_divisions > 0) exist for experiments; the 2026 R1 mesher crashed with them plus inflation."""
-    r = cfg.ref
-    h1 = h1_from_yplus(cfg, float(r["yplus"]))
-    n = layers_for_stack(h1, float(r["inflation_growth"]), 0.04)
-
-    def lv(key, i):
-        v = r.get(key, 0)
-        return v[i] if isinstance(v, list) else v
-    out = []
-    for i in range(len(r["face_size"])):
-        run = {"kind": "reference", "ref_key": geometry_key(te_closure, te_ext), "level": i,
-               "te_closure": te_closure, "te_ext": 1.0 if te_closure == "arc" else float(te_ext),
-               "normal_angle_deg": float(lv("normal_angle_deg", i)), "local_min_size": float(lv("local_min_size", i)),
-               "face_growth": float(r.get("face_growth", 1.1)), "h1": h1, "layers": n,
-               "inflation_growth": float(r["inflation_growth"]), "face_size": float(lv("face_size", i))}
-        if lv("wall_divisions", i):
-            run.update(ref_wall_divisions=int(lv("wall_divisions", i)), ref_wall_bias=float(r.get("bias", 10.0)),
-                       ref_te_divisions=int(r.get("te_divisions", 16)))
-        out.append(run)
+def te_params(c: dict) -> dict:
+    """Closure parameters on a grid (so equal shapes share a reference); unused ones are neutral."""
+    c = {**SM_DEFAULTS, **c}
+    kind = c["te_closure"]
+    out = {"te_closure": kind, "te_ext": 1.0, "te_n": 2.0, "te_asym": 0.0, "te_tilt": 0.0}
+    if kind != "arc":
+        out["te_ext"] = round(4 * float(c["te_ext"])) / 4
+        out["te_asym"] = round(10 * float(c["te_asym"])) / 10 + 0.0
+    if kind == "superellipse":
+        out["te_n"] = round(4 * float(c["te_n"])) / 4
+        out["te_tilt"] = float(c["te_tilt"])
     return out
+
+
+def geometry_key(te: dict) -> str:
+    if te["te_closure"] == "arc":
+        return "arc"
+    key = "%s-e%g" % (te["te_closure"], te["te_ext"])
+    if te["te_closure"] == "superellipse":
+        key += "-n%g-t%g" % (te["te_n"], te["te_tilt"])
+    return key + "-a%g" % te["te_asym"]
+
+
+def geometry(p: dict, chord: float = 1.0) -> SMGeometry:
+    return SMGeometry(te_closure=p["te_closure"], te_ext=float(p.get("te_ext", 1.0)), te_n=float(p.get("te_n", 2.0)),
+                      te_asym=float(p.get("te_asym", 0.0)), te_tilt=float(p.get("te_tilt", 0.0)), chord=chord)
+
+
+def reference_runs(cfg: SMConfig, c: dict) -> list[dict]:
+    """The reference meshes (refmesh.LEVELS) of a geometry; two levels show how converged it is."""
+    te = te_params(c)
+    return [{"kind": "reference", "ref_key": geometry_key(te), "level": int(lv), "h1": LEVELS[int(lv)]["h1"], **te}
+            for lv in cfg.ref["levels"]]
 
 
 def family_runs(cfg: SMConfig, candidate: int, c: dict) -> list[dict]:
@@ -263,9 +275,10 @@ def run_record(r: dict) -> dict | None:
             "max_skewness": r.get("max_skewness"), "wall_faces": sm.get("wall_faces")}
 
 
-def reference_value(runs: list[dict], ref_key: str) -> dict | None:
-    recs = [run_record(r) for r in runs if r["params"].get("kind") == "reference" and r["params"].get("ref_key") == ref_key]
-    recs = sorted([x for x in recs if x and x["converged"]], key=lambda x: x["cells"])
+def reference_value(runs: list[dict]) -> dict | None:
+    """Finest converged reference of one geometry (runs: its reference rows)."""
+    recs = [x for x in (run_record(r) for r in runs) if x and x["converged"]]
+    recs.sort(key=lambda x: x["cells"])
     if not recs:
         return None
     fin = recs[-1]
@@ -281,7 +294,7 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
     m: dict[str, Any] = {"n_levels": len(levels), "cells": [x["cells"] for x in levels],
                          "cl": [x["cl"] for x in levels], "cd": [x["cd"] for x in levels],
                          "wall_faces": [x.get("wall_faces") for x in levels],
-                         "all_converged": all(x["converged"] for x in levels)}
+                         "n_converged": sum(bool(x["converged"]) for x in levels)}
     if len(levels) < 3:
         m["selected"] = None
         return m
@@ -309,6 +322,10 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
         m["ref"] = ref
         m["cd_err_fin_pct"] = 100.0 * (fin["cd"] - ref["cd"]) / ref["cd"]
         m["cl_err_fin_pct"] = 100.0 * (fin["cl"] - ref["cl"]) / ref["cl"]
+        good = [x for x in levels if x["converged"]]
+        if good:
+            m["cd_err_mean_pct"] = float(np.mean([100.0 * abs(x["cd"] - ref["cd"]) / ref["cd"] for x in good]))
+            m["cl_err_mean_pct"] = float(np.mean([100.0 * abs(x["cl"] - ref["cl"]) / abs(ref["cl"]) for x in good]))
         if sel is not None:
             m["cd_err_sel_pct"] = 100.0 * (m["cd_sel"] - ref["cd"]) / ref["cd"]
             m["cl_err_sel_pct"] = 100.0 * (m["cl_sel"] - ref["cl"]) / ref["cl"]
@@ -316,11 +333,13 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
 
 
 def family_score(m: dict, weights: dict | None = None) -> float:
-    """Lower is better. inf when the family has no valid selection or no reference yet."""
-    w = {"cd": 1.0, "cl": 0.5, "mono": 0.5, "band": 0.05, "cells": 0.01, **(weights or {})}
-    if m.get("selected") is None or "cd_err_sel_pct" not in m or not m.get("all_converged"):
+    """Lower is better. inf: no reference, fewer than five converged meshes, or no mesh passes the rule."""
+    w = {**SMConfig().weights, **(weights or {})}
+    if m.get("selected") is None or "cd_err_sel_pct" not in m or m["n_converged"] < MIN_LEVELS:
         return float("inf")
-    s = w["cd"] * abs(m["cd_err_sel_pct"]) + w["cl"] * abs(m["cl_err_sel_pct"])
+    s = w["cd"] * 0.5 * (abs(m["cd_err_sel_pct"]) + m["cd_err_mean_pct"])
+    s += w["cl"] * 0.5 * (abs(m["cl_err_sel_pct"]) + m["cl_err_mean_pct"])
+    s += w["bad_level"] * (len(m.get("failed_levels") or []) + m["n_levels"] - m["n_converged"])
     s += w["mono"] * 100.0 * m["cd_nonmono"]
     s += w["band"] * 100.0 * (1.0 - m["frac_in_band_sel"])
     if m["yplus_max_sel"] > 5.0:
@@ -328,7 +347,7 @@ def family_score(m: dict, weights: dict | None = None) -> float:
     s += w["cells"] * 100.0 * math.log10(max(m["cells_sel"], 1) / 1e4)
     skew = m.get("max_skewness_sel") or 0.0
     if skew > 0.9:                       # degenerate cells (Ansys: > 0.95 unacceptable for CFD)
-        s += w.get("skew", 50.0) * (skew - 0.9)
+        s += w["skew"] * (skew - 0.9)
     return float(s)
 
 
@@ -355,23 +374,25 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
     from .sm_fluent import run_sm_fluent
 
     cfg = sm_config(worker.study.raw)
-    geo = SMGeometry(te_closure=p["te_closure"], te_ext=float(p.get("te_ext", 1.0)), chord=cfg.chord)
-    dom = build_sm_domain(geo)
+    dom = build_sm_domain(geometry(p, cfg.chord))
     info = dom.write(rdir / "domain.step", rdir / "domain.json")
-    if worker.mesher is None:
-        from .mesh import WorkbenchMesher
-        worker.mesher = WorkbenchMesher(worker.workdir / "workbench")
-    margs = mesh_args(cfg, p, info)
     t = time.time()
-    try:
-        stats = worker.mesher.mesh(rdir / "domain.step", info, margs, rdir / "mesh.msh", mode="2d", script=SM_MESH_SCRIPT)
-    except Exception:
-        # a mesher crash can leave Workbench in a bad state: start a fresh session for the next run
+    if p.get("kind") == "reference":
+        stats = build_reference(dom, int(p["level"]), rdir / "mesh.msh", aoa=cfg.aoa)
+    else:
+        if worker.mesher is None:
+            from .mesh import WorkbenchMesher
+            worker.mesher = WorkbenchMesher(worker.workdir / "workbench")
+        margs = mesh_args(cfg, p, info)
         try:
-            worker.mesher.close()
-        finally:
-            worker.mesher = None
-        raise
+            stats = worker.mesher.mesh(rdir / "domain.step", info, margs, rdir / "mesh.msh", mode="2d", script=SM_MESH_SCRIPT)
+        except Exception:
+            # a mesher crash can leave Workbench in a bad state: start a fresh session for the next run
+            try:
+                worker.mesher.close()
+            finally:
+                worker.mesher = None
+            raise
     cells = int(stats.get("elements") or 0)
     nwall = wall_faces(rdir / "mesh.msh")
     patch: dict[str, Any] = {
@@ -421,51 +442,76 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
 # candidates in Supabase
 
 
-def candidate_params_key(c: dict) -> str:
-    return hashlib.sha1(json.dumps(c, sort_keys=True).encode()).hexdigest()[:12]
+def _runs(sb, sid: str, **filters) -> list[dict]:
+    return sb.select_all("runs", study_id=f"eq.{sid}", **filters)
 
 
-def evaluate_candidate(sb, study_id: str, cand: dict, runs: list[dict], cfg: SMConfig) -> dict:
-    mine = [r for r in runs if r["params"].get("kind") == "family" and r["params"].get("candidate") == cand["idx"]]
-    terminal = all(r["status"] in ("done", "failed", "skipped") for r in mine) and len(mine) > 0
+def _family(sb, sid: str, idx: int) -> list[dict]:
+    return _runs(sb, sid, **{"params->>candidate": f"eq.{idx}"})
+
+
+def _references(sb, sid: str, key: str) -> list[dict]:
+    return _runs(sb, sid, **{"params->>kind": "eq.reference", "params->>ref_key": f"eq.{key}"})
+
+
+def _candidates(sb, sid: str, **filters) -> list[dict]:
+    filters.setdefault("select", "study_id,idx,phase,params,status,score,created_at")
+    return sb.select_all("candidates", study_id=f"eq.{sid}", **filters)
+
+
+TERMINAL = ("done", "failed", "skipped")
+
+
+def evaluate_candidate(sb, sid: str, cand: dict, cfg: SMConfig) -> dict:
+    """Score a candidate from its family and reference runs; called again whenever either changes."""
+    mine = _family(sb, sid, cand["idx"])
+    refs = _references(sb, sid, cand["params"]["_mesh"]["ref_key"])
     recs = [x for x in (run_record(r) for r in mine) if x]
-    p0 = mine[0]["params"] if mine else {}
-    ref = reference_value(runs, geometry_key(p0.get("te_closure", "arc"), p0.get("te_ext", 1.0))) if mine else None
-    m = family_metrics(recs, ref, cfg.cell_limit)
+    ref = reference_value(refs)
+    m = family_metrics(recs, ref)
     m["failed_levels"] = [r["params"].get("level") for r in mine if r["status"] in ("failed", "skipped")]
-    score = family_score(m, cfg.weights) if terminal else None
-    status = "queued"
-    if terminal:
-        status = "done" if score is not None and math.isfinite(score) else ("waiting_ref" if ref is None and recs else "failed")
-    patch = {"status": status, "metrics": m, "score": score if score is not None and math.isfinite(score) else None,
-             "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
-    sb.update("candidates", {"study_id": study_id, "idx": cand["idx"]}, patch)
+    status, score = "queued", None
+    if mine and all(r["status"] in TERMINAL for r in mine):
+        if not all(r["status"] in TERMINAL for r in refs) and m["n_converged"] >= MIN_LEVELS:
+            status = "waiting_ref"
+        else:
+            s = family_score(m, cfg.weights)
+            status, score = ("done", s) if math.isfinite(s) else ("failed", None)
+    patch = {"status": status, "metrics": m, "score": score, "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z")}
+    sb.update("candidates", {"study_id": sid, "idx": cand["idx"]}, patch)
     return {**cand, **patch}
 
 
-def queue_candidates(sb, study_row: dict, cfg: SMConfig, cands: list[dict], phase: str, runs: list[dict]) -> int:
-    """Insert candidates (+ any missing reference runs) and their family runs."""
-    from .cli import _queue
-
+def queue_candidates(sb, study_row: dict, cfg: SMConfig, cands: list[dict], phase: str) -> int:
+    """Insert candidates, their family runs and any missing reference runs."""
     sid = study_row["id"]
     have = sb.select("candidates", study_id=f"eq.{sid}", select="idx", order="idx.desc", limit="1")
     nxt = (have[0]["idx"] + 1) if have else 0
-    refs_have = {r["params"].get("ref_key") for r in runs if r["params"].get("kind") == "reference"}
     n = 0
     for c in cands:
-        m = candidate_mesh(cfg, c)
-        key = geometry_key(m["te_closure"], m["te_ext"])
+        try:
+            m = candidate_mesh(cfg, c)
+            build_sm_domain(geometry(m, cfg.chord))      # shape must be valid
+        except ValueError as e:
+            log.warning("candidate dropped: %s", e)
+            continue
         try:
             sb.insert("candidates", {"study_id": sid, "idx": nxt, "phase": phase, "params": {**c, "_mesh": m}})
-        except Exception as e:  # another worker took this idx first
+        except Exception as e:                            # another worker is refilling at the same time
             log.info("candidate %s not inserted (%s)", nxt, str(e)[:120])
             return n
-        if key not in refs_have:
-            n += _queue(sb, sid, reference_runs(cfg, m["te_closure"], m["te_ext"]), "reference")
-            refs_have.add(key)
-        n += _queue(sb, sid, family_runs(cfg, nxt, c), phase)
+        n += _queue_runs(sb, sid, cfg, nxt, m, phase)
         nxt += 1
     return n
+
+
+def _queue_runs(sb, sid: str, cfg: SMConfig, idx: int, m: dict, phase: str) -> int:
+    from .cli import _queue
+
+    n = 0
+    if not _references(sb, sid, m["ref_key"]):
+        n += _queue(sb, sid, reference_runs(cfg, m), "reference")
+    return n + _queue(sb, sid, family_runs(cfg, idx, m), phase)
 
 
 def lhs_candidates(cfg: SMConfig, n: int, seed: int) -> list[dict]:
@@ -478,7 +524,8 @@ def lhs_candidates(cfg: SMConfig, n: int, seed: int) -> list[dict]:
 
 
 def optimise_candidates(cfg: SMConfig, cands: list[dict], n: int, seed: int) -> list[dict]:
-    """Optuna TPE over the scored candidates; queued ones count as pending."""
+    """Optuna TPE over the scored candidates. Unfinished ones count with the median score, so several
+    workers do not ask for the same region twice."""
     import optuna
     from optuna.distributions import CategoricalDistribution, FloatDistribution, IntDistribution
 
@@ -491,17 +538,14 @@ def optimise_candidates(cfg: SMConfig, cands: list[dict], n: int, seed: int) -> 
             dists[p.name] = IntDistribution(int(p.low), int(p.high))
         else:
             dists[p.name] = FloatDistribution(p.low, p.high, log=p.kind == "log")
+    scores = [float(c["score"]) for c in cands if c.get("score") is not None]
+    median = float(np.median(scores)) if scores else 10.0
     st = optuna.create_study(direction="minimize", sampler=optuna.samplers.TPESampler(seed=seed, multivariate=True))
     for c in cands:
         params = {k: c["params"][k] for k in dists if k in c["params"]}
         if len(params) != len(dists):
             continue
-        if c["status"] == "done" and c.get("score") is not None:
-            val = float(c["score"])
-        elif c["status"] == "failed":
-            val = 1e3
-        else:
-            continue
+        val = float(c["score"]) if c.get("score") is not None else (1e3 if c["status"] == "failed" else median)
         try:
             st.add_trial(optuna.trial.create_trial(params=params, distributions=dists, value=val))
         except ValueError:
@@ -510,48 +554,64 @@ def optimise_candidates(cfg: SMConfig, cands: list[dict], n: int, seed: int) -> 
     for _ in range(n):
         t = st.ask(dists)
         out.append(dict(t.params))
-        st.tell(t, state=optuna.trial.TrialState.FAIL)
+        st.tell(t, median)
+    return out
+
+
+def confirm_candidates(cands: list[dict], top: int) -> list[dict]:
+    """The best candidates again with settings changed by a few per cent: a real optimum survives that."""
+    best = sorted([c for c in cands if c.get("score") is not None and c["phase"] != "baseline"], key=lambda c: c["score"])
+    out = []
+    for c in best[:top]:
+        base = {k: v for k, v in c["params"].items() if k != "_mesh"}
+        for fa, fs in ((1.04, 0.97), (0.96, 1.03)):
+            out.append({**base, "normal_angle_deg": base["normal_angle_deg"] * fa,
+                        "local_min_size": base["local_min_size"] * fs, "confirms": c["idx"]})
     return out
 
 
 def after_run(worker, run: dict) -> None:
-    """Score the candidate when its family is complete; stop a candidate whose mesh fails."""
-    p = run["params"]
-    sb = worker.sb
-    sid = worker.study_row["id"]
-    runs = sb.select("runs", study_id=f"eq.{sid}", order="idx.asc", limit="100000")
+    """Update the candidate(s) a finished run belongs to; drop a family that cannot reach five meshes."""
+    p, sb, sid = run["params"], worker.sb, worker.study_row["id"]
     cfg = sm_config(worker.study.raw)
-    this = next((r for r in runs if r["id"] == run["id"]), None)
-    if p.get("kind") == "family" and this and this["status"] in ("failed", "skipped"):
-        # a failed level breaks the family: drop the finer levels of this candidate
-        for r in runs:
-            q = r["params"]
-            if (q.get("kind") == "family" and q.get("candidate") == p["candidate"] and r["status"] == "pending"
-                    and q.get("level", 0) > p.get("level", 0)):
-                sb.update("runs", {"id": r["id"]}, {"status": "skipped", "error": f"level {p.get('level')} failed"})
-                r["status"] = "skipped"
-    cands = sb.select("candidates", study_id=f"eq.{sid}", order="idx.asc", limit="10000")
-    todo = []
     if p.get("kind") == "family":
-        todo = [c for c in cands if c["idx"] == p["candidate"]]
-    elif p.get("kind") == "reference":
-        key = p.get("ref_key")
-        todo = [c for c in cands if c["status"] in ("queued", "waiting_ref")
-                and geometry_key(c["params"]["_mesh"]["te_closure"], c["params"]["_mesh"]["te_ext"]) == key]
+        mine = _family(sb, sid, p["candidate"])
+        lost = sum(r["status"] in ("failed", "skipped") for r in mine)
+        if len(mine) - lost < MIN_LEVELS:
+            for r in mine:
+                if r["status"] == "pending":
+                    sb.update("runs", {"id": r["id"], "status": "pending"},
+                              {"status": "skipped", "error": "fewer than five meshes possible"})
+        todo = _candidates(sb, sid, idx=f"eq.{p['candidate']}")
+    else:
+        todo = _candidates(sb, sid, **{"params->_mesh->>ref_key": f"eq.{p['ref_key']}"})
     for c in todo:
-        evaluate_candidate(sb, sid, c, runs, cfg)
+        evaluate_candidate(sb, sid, c, cfg)
+
+
+def sync(worker) -> None:
+    """Catch up after network or power loss: candidates without runs, or finished but not scored."""
+    sb, sid = worker.sb, worker.study_row["id"]
+    cfg = sm_config(worker.study.raw)
+    for c in _candidates(sb, sid, status="in.(queued,waiting_ref)"):
+        if evaluate_candidate(sb, sid, c, cfg)["metrics"]["n_levels"] == 0 and not _family(sb, sid, c["idx"]):
+            log.info("candidate %s had no runs, queueing them", c["idx"])
+            _queue_runs(sb, sid, cfg, c["idx"], c["params"]["_mesh"], c["phase"])
 
 
 def refill(worker) -> int:
-    """Queue empty: let Optuna propose the next candidates (auto_batch > 0)."""
+    """Queue empty: next candidates from Optuna, after max_candidates the confirmation runs."""
     cfg = sm_config(worker.study.raw)
     if cfg.auto_batch <= 0 or not cfg.space:
         return 0
-    sb = worker.sb
-    sid = worker.study_row["id"]
-    cands = sb.select("candidates", study_id=f"eq.{sid}", order="idx.asc", limit="10000")
-    if any(c["status"] == "queued" for c in cands):
+    sb, sid = worker.sb, worker.study_row["id"]
+    sync(worker)
+    if sb.select("runs", study_id=f"eq.{sid}", status="eq.pending", select="idx", limit="1"):
+        return 1                                           # sync or another worker queued something
+    cands = _candidates(sb, sid)
+    if len([c for c in cands if c["phase"] != "confirm"]) < cfg.max_candidates:
+        return queue_candidates(sb, worker.study_row, cfg,
+                                optimise_candidates(cfg, cands, cfg.auto_batch, seed=len(cands)), "opt")
+    if any(c["phase"] == "confirm" for c in cands) or any(c["status"] in ("queued", "waiting_ref") for c in cands):
         return 0
-    runs = sb.select("runs", study_id=f"eq.{sid}", order="idx.asc", limit="100000")
-    new = optimise_candidates(cfg, cands, cfg.auto_batch, seed=len(cands))
-    return queue_candidates(sb, worker.study_row, cfg, new, "opt", runs)
+    return queue_candidates(sb, worker.study_row, cfg, confirm_candidates(cands, cfg.confirm_top), "confirm")

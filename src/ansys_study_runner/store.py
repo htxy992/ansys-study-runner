@@ -71,6 +71,15 @@ class Supabase:
         params.update(filters)
         return self.request("GET", table, params=params) or []
 
+    def select_all(self, table: str, **filters: str) -> list[dict]:
+        """Every matching row in idx order; the API returns at most 1000 rows per request."""
+        out: list[dict] = []
+        while True:
+            page = self.select(table, order="idx.asc", limit="1000", offset=str(len(out)), **filters)
+            out += page
+            if len(page) < 1000:
+                return out
+
     def insert(self, table: str, rows: list[dict] | dict, upsert_on: str | None = None) -> list[dict]:
         prefer = "return=representation"
         params = None

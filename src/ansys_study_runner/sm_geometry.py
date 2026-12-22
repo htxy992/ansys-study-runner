@@ -92,7 +92,7 @@ def _superellipse(spec: SMGeometry, p_lo: np.ndarray, p_up: np.ndarray, directio
     pts = np.column_stack([mid[0] + a * loop[:, 0], mid[1] + loop[:, 1] + a * loop[:, 0] * direction[1] / direction[0]])
     pts[0], pts[-1] = p_lo, p_up
     u = np.r_[0.0, np.cumsum(np.hypot(*np.diff(pts, axis=0).T))]
-    v = np.linspace(0.0, u[-1], 61)
+    v = np.linspace(0.0, u[-1], 121)
     samples = np.column_stack([np.interp(v, u, pts[:, 0]), np.interp(v, u, pts[:, 1])])
     samples[0], samples[-1] = p_lo, p_up
     return make_interp_spline(v / u[-1], samples, k=3)
@@ -140,14 +140,14 @@ def te_closure_curve(spec: SMGeometry, p_up: np.ndarray, p_lo: np.ndarray, t_up:
 
 
 def check_closure(p: np.ndarray, x_te: float) -> None:
-    """The closure must stay behind the trailing-edge points, rise monotonically enough not to
-    cross itself, and keep clear of a needle tip."""
+    """The closure must stay behind the trailing-edge points and must not fold back or cross itself."""
     if p[:, 0].min() < x_te - 1e-6:
         raise ValueError("TE closure reaches in front of x = 1")
     i = int(np.argmax(p[:, 0]))
     xs = np.linspace(x_te, p[i, 0], 200)[1:-1]
     lo, up = p[:i + 1], p[i:][::-1]
-    if np.any(np.diff(lo[:, 0]) < -1e-9) or np.any(np.diff(up[:, 0]) < -1e-9):
+    # 1 um: ripple of the interpolating spline on an almost straight base
+    if any((np.maximum.accumulate(q[:, 0]) - q[:, 0]).max() > 1e-6 for q in (lo, up)):
         raise ValueError("TE closure folds back")
     if np.any(np.interp(xs, up[:, 0], up[:, 1]) - np.interp(xs, lo[:, 0], lo[:, 1]) <= 0):
         raise ValueError("TE closure crosses itself")

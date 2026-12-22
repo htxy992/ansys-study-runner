@@ -14,7 +14,10 @@ stable over the final `window` iterations (at least `min_iterations`), else afte
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+
+import numpy as np
 
 SM_JOURNAL = r'''
 import json, math, os, re, time, traceback
@@ -191,15 +194,6 @@ try:
     st.file.export.ascii(file_name=P["wall_file"], surface_name_list=["airfoil"], delimiter="comma",
                          quantities=["pressure-coefficient", "y-plus", "wall-shear", "skin-friction-coef"],
                          location="node")
-    def resid():
-        d = solver.monitors.get_monitor_set_data(monitor_set_name="residual")
-        out = {}
-        for k2, v2 in d[1].items():
-            v2 = list(v2)[-W:]
-            if v2:
-                out[k2] = {"last": v2[-1], "min": min(v2), "max": max(v2)}
-        return out
-    res["residuals"] = soft("residuals", resid)
     if P.get("save_case"):
         soft("save case", lambda: st.file.write_case_data(file_name=P["save_case"]))
     res["ok"] = True
@@ -233,6 +227,23 @@ def read_wall_csv(path: str | Path) -> dict[str, list[float]]:
     return cols
 
 
+RESID = re.compile(r"^\s*(\d+)\s+" + r"\s+".join([r"([\d.]+e[+-]\d+)"] * 5) + r"\s", re.M)
+
+
+def residual_window(transcript: str, window: int) -> dict:
+    """Scaled residuals over the final window, from the transcript. drift: decades over the window."""
+    rows = [[float(x) for x in m.groups()] for m in RESID.finditer(transcript)][-window:]
+    if len(rows) < 10:
+        return {}
+    a = np.array(rows)
+    out = {}
+    for j, name in enumerate(("continuity", "x-velocity", "y-velocity", "k", "omega"), 1):
+        y = np.log10(np.maximum(a[:, j], 1e-30))
+        out[name] = {"last": float(a[-1, j]), "min": float(a[:, j].min()), "max": float(a[:, j].max()),
+                     "drift": float(np.polyfit(np.arange(len(y)), y, 1)[0] * (len(y) - 1))}
+    return out
+
+
 def run_sm_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float, exe: str | None = None) -> dict:
     """Run one SM case with the generic process handling of fluent.run_fluent."""
     from . import fluent as fl
@@ -245,6 +256,11 @@ def run_sm_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float, exe
     for f in (workdir / "rfile.out", workdir / "wall.csv"):
         f.unlink(missing_ok=True)
     res = fl.run_journal(mesh, workdir, SM_JOURNAL, p, timeout_s=timeout_s, exe=exe)
+    trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
+    if trn:
+        res["residuals"] = residual_window(trn[-1].read_text(errors="replace"), int(p["window"]))
+        if any(v["drift"] > 0.5 for v in res["residuals"].values()):    # a residual is growing again
+            res["converged"] = False
     wall = workdir / "wall.csv"
     if res.get("ok") and wall.exists():
         res["wall"] = read_wall_csv(wall)

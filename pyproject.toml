@@ -13,7 +13,7 @@ dependencies = [
 
 [project.optional-dependencies]
 ansys = ["ansys-workbench-mcp @ git+https://github.com/htxy992/ansys-workbench-mcp"]
-optimize = ["optuna>=3.6"]
+optimize = ["optuna>=3.6", "gmsh>=4.12"]
 dev = ["pytest>=8", "cadquery-ocp; python_version < '3.14'"]
 
 [project.scripts]
