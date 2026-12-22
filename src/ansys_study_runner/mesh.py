@@ -141,11 +141,20 @@ _mcp_result = out
 '''
 
 MSH_PATH_CODE = r'''
-import os
+import os, re
 s = mcp_get_system(_mcp_args["system"])
 ufd = str(GetUserFilesDirectory()).rstrip("\\/")
-p = os.path.join(os.path.dirname(ufd), "dp0", s.Name, "MECH", s.Name + ".msh")
-_mcp_result = {"path": p, "exists": os.path.exists(p), "mtime": os.path.getmtime(p) if os.path.exists(p) else None}
+d = os.path.join(os.path.dirname(ufd), "dp0", s.Name, "MECH")
+# Workbench alternates between FFF.msh and FFF.1.msh from one update to the next: take the newest
+found = []
+if os.path.isdir(d):
+    for f in os.listdir(d):
+        if re.match(re.escape(s.Name) + r"(\.\d+)?\.msh$", f):
+            p = os.path.join(d, f)
+            if os.path.getmtime(p) >= _mcp_args["newer_than"]:
+                found.append((os.path.getmtime(p), p))
+found.sort()
+_mcp_result = {"path": found[-1][1] if found else d, "exists": bool(found)}
 '''
 
 
@@ -217,14 +226,14 @@ class WorkbenchMesher:
                 msgs = None
             raise RuntimeError("Mesh cell update failed: %s | Workbench messages: %s | meshing: %s"
                                % (e, json.dumps(msgs, default=str)[:1500], json.dumps(stats.get("messages"))[:800]))
-        where = self._wb(MSH_PATH_CODE, {"system": SYSTEM}, "mesh path")
+        where = self._wb(MSH_PATH_CODE, {"system": SYSTEM, "newer_than": t0 - 2.0}, "mesh path")
         if not where.get("exists"):
             # seen after a previous large mesh in the same session: update once more, then give up
             try:
                 self._call("mcp_update", "update mesh (retry)", system=SYSTEM, component="Mesh", refresh_only=False)
             except Exception as e:
                 log.warning("mesh update retry failed: %s", e)
-            where = self._wb(MSH_PATH_CODE, {"system": SYSTEM}, "mesh path")
+            where = self._wb(MSH_PATH_CODE, {"system": SYSTEM, "newer_than": t0 - 2.0}, "mesh path")
         if not where.get("exists"):
             try:
                 msgs = self._wb("_mcp_result = mcp_messages(10)", {}, "messages")

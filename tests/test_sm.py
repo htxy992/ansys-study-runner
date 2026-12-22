@@ -239,3 +239,20 @@ def test_reference_mesh(tmp_path, spec):
     assert r["min_area"] > 0 and r["skewness"]["max"] < 0.9
     m = read_msh(tmp_path / "r.msh")
     assert m.n_cells == r["elements"] and _normal_points_to_c1(m, _cell_loops(m))   # as Ansys Meshing writes it
+
+
+def test_newest_mesh_file_is_taken(tmp_path):
+    import os
+    from ansys_study_runner.mesh import MSH_PATH_CODE
+    d = tmp_path / "p_files/dp0/FFF/MECH"
+    d.mkdir(parents=True)
+    for name, t in (("FFF.msh", 100), ("FFF.1.msh", 200), ("FFF.mshdb", 300), ("other.msh", 400)):
+        (d / name).write_text("x")
+        os.utime(d / name, (t, t))
+
+    def find(newer):
+        g = {"_mcp_args": {"system": "FFF", "newer_than": newer}, "mcp_get_system": lambda s: type("S", (), {"Name": s}),
+             "GetUserFilesDirectory": lambda: str(tmp_path / "p_files/user_files")}
+        exec(MSH_PATH_CODE, g)
+        return g["_mcp_result"]
+    assert find(50)["path"].endswith("FFF.1.msh") and not find(250)["exists"]

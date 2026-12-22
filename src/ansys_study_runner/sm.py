@@ -224,16 +224,13 @@ def wall_post(wall: dict[str, list[float]]) -> dict:
     return out
 
 
-def wall_faces(msh_path: Path) -> int | None:
-    """Number of wall faces on the airfoil (= chordwise wall resolution, both sides and TE)."""
-    try:
-        m = read_msh(msh_path)
-        for zid, (_t, name) in m.zone_names.items():
-            if name == "airfoil" and zid in m.face_zones:
-                return len(m.face_zones[zid].nodes)
-    except Exception as e:
-        log.warning("wall face count failed: %s", e)
-    return None
+def mesh_counts(msh_path: Path) -> tuple[int | None, int]:
+    """(wall faces on the airfoil = chordwise wall resolution, cells) of a Fluent mesh file."""
+    m = read_msh(msh_path)
+    for zid, (_t, name) in m.zone_names.items():
+        if name == "airfoil" and zid in m.face_zones:
+            return len(m.face_zones[zid].nodes), m.n_cells
+    return None, m.n_cells
 
 
 # ---------------------------------------------------------------------------
@@ -395,7 +392,10 @@ def pipeline(worker, run: dict, p: dict, rdir: Path) -> dict:
                 worker.mesher = None
             raise
     cells = int(stats.get("elements") or 0)
-    nwall = wall_faces(rdir / "mesh.msh")
+    nwall, in_file = mesh_counts(rdir / "mesh.msh")
+    if in_file != cells or not nwall:
+        raise RuntimeError("mesh file does not match: %d cells in the file, %d reported, wall faces %s"
+                           % (in_file, cells, nwall))
     patch: dict[str, Any] = {
         "mesh_s": round(time.time() - t, 1), "cells": cells, "nodes": stats.get("nodes"),
         "max_skewness": (stats.get("skewness") or {}).get("max"),
