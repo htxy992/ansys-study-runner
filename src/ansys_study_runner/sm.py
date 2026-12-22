@@ -70,6 +70,7 @@ CRITERIA = {"dcl_pct": 0.5, "dcd_pct": 1.0, "dcp_mid": 0.02, "dcp_le": 0.05, "dc
 CP_MID = [round(0.05 * i, 2) for i in range(1, 20)]                    # 0.05 ... 0.95
 MAX_SKEWNESS = 0.98
 MAX_TRIANGLES = 0.05                                                   # brief: "usable quadrilateral meshes"
+MIN_BAND = 0.70                                                        # wall nodes in 1 <= y+ <= 5, on each surface by itself
 YPLUS_8DEG = 1.18                                                      # y+max(8 deg) / y+max(6 deg) on one mesh (V9 sweep: 1.17)
 MIN_LEVELS = 5                                                         # brief: at least five meshes
 CP_LE = [0.0025, 0.005, 0.0075, 0.01, 0.015, 0.02, 0.025, 0.03]
@@ -107,7 +108,7 @@ class SMConfig:
     space: list[Param] = field(default_factory=list)
     weights: dict = field(default_factory=lambda: {"cd": 1.0, "cl": 0.5, "mono": 0.5, "band": 0.02, "cells": 0.01,
                                                    "skew": 50.0, "bad_level": 0.5,
-                                                   "pairs": 2.0, "no_selection": 3.0})
+                                                   "pairs": 2.0, "no_selection": 3.0, "outside_brief": 5.0})
 
 
 def sm_config(raw: dict) -> SMConfig:
@@ -347,7 +348,9 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
     rep = levels[sel] if sel is not None else levels[-1]
     m["rep"] = {"cells": rep["cells"], "max_skewness": rep.get("max_skewness") or 0.0,
                 "frac_in_band": 0.5 * sum(rep["wall"]["yplus_" + s]["frac_in_band"] for s in ("upper", "lower")),
+                "band_min": min(rep["wall"]["yplus_" + s]["frac_in_band"] for s in ("upper", "lower")),
                 "yplus_max": max(rep["wall"]["yplus_" + s]["max"] for s in ("upper", "lower"))}
+    m["open_points"] = open_points(m)
     fin = levels[-1]
     m["cd_fin"], m["cl_fin"] = fin["cd"], fin["cl"]
     if ref:
@@ -362,6 +365,41 @@ def family_metrics(levels: list[dict], ref: dict | None, cell_limit: int = 1_000
             m["cd_err_sel_pct"] = 100.0 * (m["cd_sel"] - ref["cd"]) / ref["cd"]
             m["cl_err_sel_pct"] = 100.0 * (m["cl_sel"] - ref["cl"]) / ref["cl"]
     return m
+
+
+def open_points(m: dict) -> list[str]:
+    """Why a family cannot be handed in as it is. Only a family without open points can win.
+
+    The brief gives the band 1 <= y+ <= 5 for both surfaces but no share of the wall; near the
+    stagnation point y+ always drops below 1, so 100 % is impossible. MIN_BAND is our own number.
+    """
+    r, out = m["rep"], []
+    if m["n_converged"] < MIN_LEVELS:
+        out.append("only %d converged meshes" % m["n_converged"])
+    if m.get("selected") is None:
+        out.append("no three consecutive meshes pass the CL, CD and Cp rule")
+    if r["band_min"] < MIN_BAND:
+        out.append("only %.0f %% of one surface in the y+ band" % (100 * r["band_min"]))
+    if YPLUS_8DEG * r["yplus_max"] > 5.0:
+        out.append("y+ would exceed 5 at 8 deg")
+    return out
+
+
+def winner(cands: list[dict]) -> dict | None:
+    """The one candidate to build: no open points, lowest score. Once the best ones have been solved
+    again with slightly changed settings, the mean over those repeats counts, not one lucky family."""
+    ok = [c for c in cands if c.get("score") is not None and not (c.get("metrics") or {}).get("open_points", ["not checked"])]
+    rep: dict[int, list] = {}
+    for c in cands:
+        if c["phase"] == "confirm" and c["status"] in ("done", "failed"):
+            rep.setdefault(c["params"]["confirms"], []).append(c["score"] if c.get("score") is not None else math.inf)
+    if rep:
+        mean = {c["idx"]: float(np.mean([c["score"], *rep[c["idx"]]])) for c in ok if c["idx"] in rep}
+        mean = {k: v for k, v in mean.items() if math.isfinite(v)}
+        if mean:
+            best = min(mean, key=mean.get)
+            return next(c for c in ok if c["idx"] == best)
+    return min((c for c in ok if c["phase"] != "confirm"), key=lambda c: c["score"], default=None)
 
 
 def family_score(m: dict, weights: dict | None = None) -> float:
@@ -382,6 +420,8 @@ def family_score(m: dict, weights: dict | None = None) -> float:
     s += w["mono"] * 100.0 * m["cd_nonmono"]
     r = m["rep"]
     s += w["band"] * 100.0 * (1.0 - r["frac_in_band"]) + 2.0 * max(0.0, YPLUS_8DEG * r["yplus_max"] - 5.0)
+    # outside the brief's band: pushed behind every candidate that meets it, but still ranked
+    s += w["outside_brief"] * (r["band_min"] < MIN_BAND)
     s += w["cells"] * 100.0 * math.log10(max(r["cells"], 1) / 1e4)
     s += w["skew"] * max(0.0, r["max_skewness"] - 0.9)       # Ansys: > 0.95 is unacceptable for CFD
     return float(s)
@@ -609,7 +649,8 @@ def optimise_candidates(cfg: SMConfig, cands: list[dict], n: int, seed: int) -> 
 
 def confirm_candidates(cands: list[dict], top: int) -> list[dict]:
     """The best candidates again with settings changed by a few per cent: a real optimum survives that."""
-    best = sorted([c for c in cands if c.get("score") is not None and c["phase"] != "baseline"], key=lambda c: c["score"])          # a family without a passing mesh carries a penalty of 3 and more
+    best = sorted([c for c in cands if c.get("score") is not None and c["phase"] not in ("baseline", "confirm")],
+                  key=lambda c: (bool((c.get("metrics") or {}).get("open_points")), c["score"]))
     out = []
     for c in best[:top]:
         base = {k: v for k, v in c["params"].items() if k != "_mesh"}

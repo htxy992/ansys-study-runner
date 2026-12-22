@@ -153,7 +153,8 @@ def test_study_runs_to_the_confirmation_phase(study, capsys):
     opt = [c["score"] for c in cands if c["phase"] == "opt" and c["score"] is not None]
     assert sorted(opt[-40:])[20] < sorted(c["score"] for c in cands if c["phase"] == "doe" and c["score"] is not None)[4]
     cli.main(["status", "sm-naca2412-search"])
-    assert "<- V9" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "<- V9" in out and "RESULT: candidate" in out and "still running" not in out
 
 
 def test_sync_scores_what_an_outage_left_behind(study):

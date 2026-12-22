@@ -231,7 +231,36 @@ def _sm_status(sb, srow, runs, top: int) -> None:
               f" {m.get('selected_face_size') or '-':>6} {m.get('cells_sel') or '-':>7}"
               f" {m.get('cd_err_sel_pct', float('nan')):>7.2f} {m.get('cd_err_mean_pct', float('nan')):>7.2f}"
               f" {100 * m.get('cd_nonmono', float('nan')):>8.2f} {m.get('frac_in_band_sel', float('nan')):>6.2f}"
-              + ("  <- V9" if c["phase"] == "baseline" else ""))
+              + ("  <- V9" if c["phase"] == "baseline" else "")
+              + ("  [%s]" % "; ".join(m["open_points"]) if m.get("open_points") else ""))
+    _sm_winner(sb, srow, cfg, cands)
+
+
+def _sm_winner(sb, srow, cfg, cands: list[dict]) -> None:
+    """The one result of the study: the settings to enter in Workbench."""
+    c = smmod.winner(cands)
+    if c is None:
+        print("\nRESULT: no candidate meets every point of the brief yet")
+        return
+    m, q = c["metrics"], c["params"]["_mesh"]
+    final = any(x["phase"] == "confirm" for x in cands) and not any(x["status"] in ("queued", "waiting_ref") for x in cands)
+    lv = cfg.levels.index(m["selected_face_size"]) if m["selected_face_size"] in cfg.levels else 0
+    run = [r for r in smmod._family(sb, srow["id"], c["idx"]) if r["params"].get("level") == lv]
+    te = {"arc": "semicircle (V9)", "superellipse": "superellipse", "g1": "tangent-continuous Bezier",
+          "g2": "curvature-continuous Bezier"}[q["te_closure"]]
+    y = m["yplus_sel"]
+    print(f"\nRESULT: candidate {c['idx']}" + ("" if final else " (so far; the study is still running)"))
+    print(f"  trailing edge       {te}, {q['ref_key']}" + (f"; STEP file: runs/{run[0]['idx']:05d}/domain.step" if run else ""))
+    print(f"  Face Sizing         Capture Curvature, Normal Angle {q['normal_angle_deg']:.3g} deg, Local Min Size"
+          f" {1e3 * q['local_min_size']:.3g} mm, Growth Rate {q['face_growth']:.3g}")
+    print(f"  Inflation           First Layer Height {1e6 * q['h1']:.4g} um, {q['layers']} layers, Growth Rate {q['inflation_growth']:.3g}")
+    print("  Design Points (P4)  " + ", ".join("%g" % v for v in cfg.levels) + f" m; selected: {m['selected_face_size']:g} m"
+          f" ({m['cells_sel']} cells)")
+    print(f"  6 deg               CL {m['cl_sel']:.4f}, CD {m['cd_sel']:.5f}; against the reference mesh CL {m['cl_err_sel_pct']:+.2f} %,"
+          f" CD {m['cd_err_sel_pct']:+.2f} %")
+    print(f"  y+ in 1..5          upper {100 * y['upper']['frac_in_band']:.0f} %, lower {100 * y['lower']['frac_in_band']:.0f} %,"
+          f" max {m['yplus_max_sel']:.2f}")
+    print("  Build and solve it again as Workbench Design Points; these numbers are not the Milestone 2 evidence.")
 
 
 def cmd_status(args) -> int:

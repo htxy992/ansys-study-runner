@@ -358,3 +358,32 @@ def test_residuals_must_be_stable_in_both_directions(monkeypatch, tmp_path):
     monkeypatch.setattr(sf, "_solve", fake)
     res = sf.run_sm_fluent(tmp_path / "m.msh", tmp_path, {"min_iterations": 1000, "max_iterations": 2000}, 10)
     assert seen == [1000, 2000] and res["converged"]
+
+
+def _cand(idx, score, phase="opt", yp=2.0, cd=(0.0130,) * 6, **params):
+    ref = {"cl": 0.85, "cd": 0.0130, "cells": 300000}
+    lv = [{**_level(7000 * 2**i, 0.85, x), "wall": sm.wall_post(_wall(yp=yp))} for i, x in enumerate(cd)]
+    return {"idx": idx, "phase": phase, "status": "done", "score": score, "metrics": sm.family_metrics(lv, ref), "params": params}
+
+
+def test_only_a_family_that_meets_the_brief_can_win():
+    below = _cand(1, 0.1, yp=0.6)                                       # most accurate, but y+ under the band
+    jumpy = _cand(2, 0.2, cd=[0.0130, 0.0134, 0.0130, 0.0134, 0.0130, 0.0134])
+    high = _cand(3, 0.3, yp=4.6)                                        # fine at 6 deg, above 5 at 8 deg
+    good = _cand(4, 2.0)
+    assert "y+ band" in below["metrics"]["open_points"][0]
+    assert "three consecutive" in jumpy["metrics"]["open_points"][0]
+    assert "8 deg" in high["metrics"]["open_points"][0]
+    assert good["metrics"]["open_points"] == []
+    assert sm.winner([below, jumpy, high, good]) is good and sm.winner([below, jumpy, high]) is None
+    assert sm.family_score(good["metrics"]) + 5 <= sm.family_score(below["metrics"])
+    assert [c["confirms"] for c in sm.confirm_candidates(
+        [{**c, "params": {"normal_angle_deg": 1.0, "local_min_size": 1e-3}} for c in (below, good)], 1)] == [4, 4]
+
+
+def test_winner_must_survive_its_repeats():
+    lucky, solid = _cand(1, 1.0), _cand(2, 1.2)
+    reps = [_cand(3, 4.0, "confirm", confirms=1), _cand(4, 3.0, "confirm", confirms=1),
+            _cand(5, 1.3, "confirm", confirms=2), _cand(6, 1.1, "confirm", confirms=2)]
+    assert sm.winner([lucky, solid]) is lucky
+    assert sm.winner([lucky, solid, *reps]) is solid

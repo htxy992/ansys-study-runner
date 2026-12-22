@@ -177,8 +177,16 @@ updates the code. Runs that crash are repeated once; while someone else uses the
 license the worker waits. After `max_candidates` the best five are solved again with settings changed
 by about 4 %, to separate real optima from lucky meshes.
 
-`yplus_design` runs from 2.0 to 4.2: below 2 most of the lower surface stays under y+ = 1, above 4.2 the
-8 deg point of the sweep would exceed 5 (y+max grows by a factor of 1.17 from 6 to 8 deg).
+The y+ band is a condition, not a bonus: only a candidate with at least 70 % of the wall nodes of *each*
+surface in 1 <= y+ <= 5, y+ below 5 also at 8 deg, five converged meshes and a mesh selected by the rule
+can win; among those the smallest error wins. `ansys-study status` lists what every other candidate
+misses and ends with one RESULT block: the settings to enter in Workbench. After the confirmation runs
+the mean of a candidate and its two repeats decides. (The brief names no share of the wall; 70 % is our
+number. 100 % is impossible, because y+ drops below 1 near the stagnation point.)
+
+`yplus_design` runs from 2.8 to 4.2. Scaled from the V9 pilot, a design value of 2.0 would leave the whole
+lower surface under y+ = 1; above 4.2 the 8 deg point of the sweep would exceed 5 (y+max grows by a
+factor of 1.17 from 6 to 8 deg).
 
 What the result does and does not show:
 
