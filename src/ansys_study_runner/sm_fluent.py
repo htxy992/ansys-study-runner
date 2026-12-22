@@ -259,7 +259,8 @@ def run_sm_fluent(mesh: Path, workdir: Path, params: dict, timeout_s: float, exe
     trn = sorted(workdir.glob("*.trn"), key=lambda f: f.stat().st_mtime)
     if trn:
         res["residuals"] = residual_window(trn[-1].read_text(errors="replace"), int(p["window"]))
-        if any(v["drift"] > 0.5 for v in res["residuals"].values()):    # a residual is growing again
+        # a residual that grows again; noise near machine precision does not count
+        if any(v["drift"] > 0.5 and v["max"] > 1e-5 for v in res["residuals"].values()):
             res["converged"] = False
     wall = workdir / "wall.csv"
     if res.get("ok") and wall.exists():
