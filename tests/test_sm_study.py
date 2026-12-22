@@ -109,7 +109,7 @@ def study(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "Supabase", lambda *a, **k: sb)
     monkeypatch.setattr(runner.time, "sleep", lambda s: None)
     text = STUDY.read_text(encoding="utf-8").replace("doe_candidates = 40", "doe_candidates = 12").replace(
-        "max_candidates = 400", "max_candidates = 160")
+        "max_candidates = 300", "max_candidates = 160")
     f = tmp_path / "s.toml"
     f.write_text(text, encoding="utf-8")
     cli.main(["init", str(f)])

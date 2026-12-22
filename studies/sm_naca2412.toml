@@ -33,7 +33,7 @@ tol_mdot = 1.0e-4        # kg/s, range of the net mass flow
 timeout_min = 90
 doe_candidates = 40      # LHS candidates queued by init (plus the V9 baseline)
 auto_batch = 3           # idle workers ask Optuna for this many new candidates
-max_candidates = 400     # about 20 days on one PC (50-70 min each); then the best 5 are confirmed
+max_candidates = 300     # 10 to 13 days on one PC (50-60 min each, measured 2026-12-22); then the best 5 are confirmed
 confirm_top = 5
 
 [sm.weights]             # score in "per cent": see family_score in sm.py
