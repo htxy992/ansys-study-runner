@@ -112,25 +112,53 @@ built in and never varied:
   500 iterations, with an iterative range of at most 1/5 of the declared between-mesh tolerance.
 
 Searched (the settings the brief leaves to the team, chosen once and then fixed): Curvature Normal
-Angle, Local Min Size, sizing growth rate, trailing-edge closure (semicircle as V9, half ellipse,
-G1 Bezier) and the Inflation design (design y+ at the V9 pilot wall shear, growth rate).
+Angle, Local Min Size, sizing growth rate, the Inflation design (design y+ at the V9 pilot wall
+shear, growth rate) and the shape that closes the 2.6 mm open trailing edge:
 
-A candidate is one such set; its whole P4 family is solved. Each geometry also gets two reference
-meshes (not part of any family): the same method, but normal angle 0.4/0.3 deg, P4 0.06/0.045 m and
-y+ below 1 (0.3 deg gives about 240 wall faces against 95-100 in V9; Ansys Meshing 2026 R1 crashed
-with the semicircle trailing edge below 0.3 deg or below 1 mm local min size); the change between the two shows how converged the
-reference itself is. The score of a candidate is
-`|CD error %| + 0.5 |CL error %|` of its selected mesh against that reference, plus penalties for
-non-monotonic drag along the family, wall outside the y+ band 1..5 and cell count. Agreement with
-the wind tunnel or XFOIL is deliberately not in the score.
+| `te_closure` | shape | parameters |
+|---|---|---|
+| `arc` | semicircle, as V9 | - |
+| `superellipse` | \|x/a\|^n + \|y/b\|^n = 1; n = 2 ellipse, 1.5 pointed, 4 nearly square | `te_ext`, `te_n`, `te_asym`, `te_tilt` |
+| `g1` | cubic Bezier, tangent-continuous to both surfaces | `te_ext`, `te_asym` |
+| `g2` | quintic Bezier, also curvature-continuous | `te_ext`, `te_asym` |
+
+`te_ext` is the reach behind x = 1 in half gaps (0.5 ... 4 = 0.65 ... 5.2 mm). The 35 file points are
+the same for every shape.
+
+A candidate is one such set; its whole P4 family is solved. Every shape also gets two reference
+meshes from an independent mesher (`refmesh.py`: structured wall layer plus gmsh triangles, 600 and
+1000 wall faces, refined wake). They are never part of a family. The score of a candidate is the CD
+error plus half the CL error against that reference, each averaged between the selected mesh and the
+whole family, plus penalties for non-monotonic drag, wall outside the y+ band 1..5, cell count, bad
+cells and P4 levels that fail. Agreement with the wind tunnel or XFOIL is deliberately not in the
+score.
+
+Checks done on 2026-12-22 (6 deg, V9 semicircle):
+
+| case | wall faces | CL | CD |
+|---|---|---|---|
+| V9 DP0 as delivered | 95 | 0.84912 | 0.013856 |
+| V9 DP0 mesh through this runner's Fluent journal | 95 | 0.84907 | 0.013857 |
+| V9 settings meshed again by the runner (P4 0.5 m) | 100 | 0.85074 | 0.013435 |
+| reference level 0 / 1 / 2 | 378 / 612 / 1020 | 0.8606 / 0.8603 / 0.8591 | 0.01288 / 0.01283 / 0.01281 |
+| reference mesher with a wall as coarse as Ansys Meshing's | 93 | 0.85141 | 0.013610 |
+
+So the solver setup is identical to V9, the same settings can give 3 % different CD from one mesh to
+the next (why the whole family is scored), and the offset between Ansys Meshing and the reference
+comes from the coarse wall.
 
 ```
 ansys-study try studies/sm_naca2412.toml --set face_size=0.5           # V9 baseline, one mesh
-ansys-study try studies/sm_naca2412.toml --set reference=1             # reference mesh of the V9 geometry
-ansys-study init studies/sm_naca2412.toml                              # V9 baseline + 10 LHS candidates
+ansys-study try studies/sm_naca2412.toml --set te_closure=g2 te_ext=3 reference=1
+ansys-study init studies/sm_naca2412.toml                              # V9 baseline + 40 LHS candidates
 ansys-study run sm-naca2412-search                                     # workers; idle ones queue Optuna candidates
 ansys-study status sm-naca2412-search                                  # ranking (also: view public.sm_ranking)
 ```
+
+For weeks of unattended work use `vm/run-worker.ps1`: it restarts the worker, keeps the PC awake and
+updates the code. Runs that crash are repeated once; while someone else uses the Ansys Student
+license the worker waits. After `max_candidates` the best five are solved again with settings changed
+by about 4 %, to separate real optima from lucky meshes.
 
 The runner finds settings; it does not produce the deliverable. A chosen candidate still has to be
 built and solved as Workbench Design Points in the team's own project, as Milestone 2 requires.
