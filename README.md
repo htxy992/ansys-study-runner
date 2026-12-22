@@ -143,6 +143,11 @@ Checks done on 2026-12-22 (6 deg, V9 semicircle):
 | reference level 0 / 1 / 2 | 378 / 612 / 1020 | 0.8606 / 0.8603 / 0.8591 | 0.01288 / 0.01283 / 0.01281 |
 | reference mesher with a wall as coarse as Ansys Meshing's | 93 | 0.85141 | 0.013610 |
 
+Trial meshes with random settings (P4 0.18 m, all four shapes): with a Local Min Size of 0.8 mm or
+more 19 of 19 were sound (max skewness 0.61 to 0.77), below that only 1 of 7. Ansys Meshing 2026 R1
+crashed there or produced degenerate cells, which then crashed Fluent. The search therefore starts at
+0.85 mm, and meshes with a skewness above 0.98 are skipped.
+
 So the solver setup is identical to V9, the same settings can give 3 % different CD from one mesh to
 the next (why the whole family is scored), and the offset between Ansys Meshing and the reference
 comes from the coarse wall.

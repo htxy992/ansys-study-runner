@@ -50,7 +50,8 @@ levels = [1, 2]
 
 [sm.space]
 normal_angle_deg = { kind = "log", low = 0.3, high = 12.0 }     # Capture Curvature Normal Angle [deg]
-local_min_size = { kind = "log", low = 2.5e-4, high = 3.0e-3 }  # Local Min Size [m]
+local_min_size = { kind = "log", low = 8.5e-4, high = 3.0e-3 }  # Local Min Size [m]; below 0.8 mm Ansys Meshing crashed
+                                                                # or made degenerate cells (26 trial meshes, 2026-12-22)
 face_growth = { kind = "float", low = 1.05, high = 1.2 }        # Face Sizing growth rate
 te_closure = ["arc", "superellipse", "g1", "g2"]
 te_ext = { kind = "float", low = 0.5, high = 4.0 }              # reach behind x = 1 in half gaps (0.65 .. 5.2 mm)
